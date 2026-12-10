@@ -8,6 +8,8 @@ export default defineWorkersConfig({
     poolOptions: {
       workers: {
         singleWorker: true,
+        // Durable Object sockets outlive a test; storage isolation cannot snapshot them.
+        isolatedStorage: false,
         wrangler: { configPath: "./wrangler.toml" },
         miniflare: {
           compatibilityDate: "2024-12-05",

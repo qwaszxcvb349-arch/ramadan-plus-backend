@@ -2,7 +2,7 @@
 
 Command: `npm test` (vitest with `@cloudflare/vitest-pool-workers`).
 Runtime: the real Workers runtime (workerd) with a real D1 database. Not mocks, not Node.
-Result at the time of writing: **46 passed, 0 failed** (7 files).
+Result at the time of writing: **48 passed, 0 failed** (8 files).
 
 | file | covers |
 |---|---|
@@ -13,6 +13,7 @@ Result at the time of writing: **46 passed, 0 failed** (7 files).
 | `tests/points.test.ts` (4) | award table, level thresholds, accumulation with transaction log, khatma bonus once per plan |
 | `tests/deeds.test.ts` (5) | 45 deeds, 30 per day, deterministic, all 45 covered in 3 days, different per user |
 | `tests/assistant.test.ts` (2) | model proxied, key never returned to the client, provider failure returns 503 instead of a fake answer |
+| `tests/realtime.test.ts` (2) | WebSocket upgrade refused without a valid token; a message sent over REST reaches the other member's open socket as `message.new` |
 
 ## Live checks against the deployed service
 
@@ -25,12 +26,13 @@ Run against `https://ramadan-plus-backend.hmoo-al-king.workers.dev` on 2026-12-1
 - A third account reading that conversation → `404`.
 - Email registration with PBKDF2 at 100,000 iterations → `201` (so the CPU budget holds).
 
+Note: storage isolation is off in `vitest.config.ts` because a Durable Object socket outlives a test and cannot be snapshotted. The suite is written to tolerate shared storage (unique ids per test, idempotent schema).
+
 ## What these tests do not prove
 
 - Nothing was tested on a real phone or a real network. Latency, background behaviour, and
   Android-specific token storage are untested from this side.
 - No load or concurrency testing: two senders writing at the same instant are handled by a
   single SQL statement that assigns `seq`, but that has not been hammered.
-- The WebSocket fan-out has no automated test yet; it needs two live sockets.
 - Push notifications, media in production KV (write quota), and the assistant with a real
   provider key are untested.
