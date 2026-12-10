@@ -42,7 +42,7 @@ Error codes used by v1:
 | `forbidden` | 403 | authenticated but not allowed (not a friend, not a member, blocked) |
 | `not_found` | 404 | object does not exist **or** you may not see it (deliberately indistinguishable) |
 | `conflict` | 409 | username taken, friend request already pending, group code already used |
-| `rate_limited` | 429 | `retry_after_seconds` included |
+| `rate_limited` | 429 | `retry_after_seconds` sits inside the `error` object: `{"error":{"code":"rate_limited","message":"Too many requests.","retry_after_seconds":N}}` |
 | `payload_too_large` | 413 | media over the size limit |
 | `unsupported_media_type` | 415 | media type not allowed |
 | `assistant_unavailable` | 503 | upstream model provider failed; safe to retry once |
@@ -218,7 +218,15 @@ user may add, and no endpoint exposes it in v1.
 - `GET /groups/{group_id}` → `Group` (members only).
 - `PATCH /groups/{group_id}` `{ name?, description?, avatar_media_id?, join_code_rotate?: true }` → admin/owner only.
 - `POST /groups/join` `{ "join_code": "..." }` → `200 Group`; `409` if already a member.
-- `POST /groups/{group_id}/invites` `{ "user_ids": ["..."] }` → `201` (invites appear as `group_invite` notifications; invited user accepts with `POST /groups/invites/{invite_id}/accept`).
+- `POST /groups/{group_id}/invites` `{ "user_ids": ["..."] }` → `201 { "created": ["invite_id", ...] }`
+  (invites appear as `group_invite` notifications; invited user accepts with
+  `POST /groups/invites/{invite_id}/accept`).
+  The request is all-or-nothing: every id is checked before any invite is written, so a
+  `201` always means every named person was invited. Refusals:
+  `403 forbidden` when a target is not an accepted friend of the sender ("You can only invite
+  accepted friends."), `409 conflict` when a target is already a member ("That person is
+  already in the group.") or already has a pending invite ("That person already has a pending
+  invite."). Never treat a `201` with an empty `created` as "invited".
 - `GET /groups/{group_id}/members?cursor=` → members with `role`, `joined_at`, `points`.
 - `PATCH /groups/{group_id}/members/{user_id}` `{ "role": "admin"|"member" }` → owner only.
 - `DELETE /groups/{group_id}/members/{user_id}` → kick (admin; admins cannot kick the owner).
@@ -268,6 +276,8 @@ Conversation = {
 }
 ```
 → `201 Message`. Sending the same `client_id` twice returns the first message with `200` (never a duplicate).
+`body` is trimmed before it is stored, and a `text` message whose body is empty or only
+whitespace is refused with `400 validation_failed` (`fields.body`), not stored.
 
 `Message`:
 ```json
@@ -393,7 +403,12 @@ a server (messages, gifts, friend requests, group activity, group reminders).
   The server owns the system prompt: answers only from grounded Islamic sources, refuses to issue
   fatwas, and always says when a question needs a qualified scholar. The model key never reaches the app.
 - `POST /assistant/ask/stream` → `text/event-stream` of `{ "delta": "..." }` chunks, then `{ "done": true, "sources": [...] }`.
-- `GET /assistant/history?cursor=` → the user's own past questions.
+- `GET /assistant/history?cursor=` → `200 { "items": [...], "next_cursor": null }`, the user's own past
+  questions. Note the asymmetry while the assistant is unconfigured: `ask` answers
+  `503 assistant_unavailable` but `history` still answers `200` with an empty list, so a screen
+  that only reads history looks healthy and then fails on the first question. Treat a `503`
+  from `ask` as "assistant not available yet", not as a network error, and do not infer
+  availability from `history`.
 - Rate limit 30/day per user; `503 assistant_unavailable` when the upstream provider fails.
 
 ---

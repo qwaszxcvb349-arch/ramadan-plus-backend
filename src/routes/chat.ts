@@ -252,6 +252,7 @@ chat.post("/conversations/:id/messages", requireAuth, async (c) => {
       throw errors.forbidden("You can only message accepted friends.");
     }
   }
+  if (typeof body.body === "string") body.body = body.body.trim();
   if (body.type === "text" && !body.body) throw errors.validation({ body: "Text messages need a body." });
   if (["image", "voice", "sticker"].includes(body.type) && !body.media_id) {
     throw errors.validation({ media_id: "This message type needs media_id." });

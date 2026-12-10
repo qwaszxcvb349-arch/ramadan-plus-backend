@@ -191,9 +191,27 @@ groupRoutes.post("/groups/:id/invites", requireAuth, async (c) => {
   const groupId = c.req.param("id");
   const { user } = await requireRole(c, groupId, ["owner", "admin", "member"]);
   const body = await parseJson(c, z.object({ user_ids: z.array(z.string().max(40)).min(1).max(50) }));
+  // Validate every target before creating any invite, so a request either invites
+  // everyone it named or refuses with a reason. Silently skipping a target and
+  // answering 201 is a lie a client cannot see.
+  const memberRows = await c.env.DB.prepare(`SELECT user_id FROM group_members WHERE group_id = ?`)
+    .bind(groupId)
+    .all<{ user_id: string }>();
+  const members = new Set((memberRows.results ?? []).map((r) => r.user_id));
+  for (const inviteeId of body.user_ids) {
+    if (members.has(inviteeId)) throw errors.conflict("That person is already in the group.");
+    if (!(await areFriends(c.env, user.id, inviteeId))) {
+      throw errors.forbidden("You can only invite accepted friends.");
+    }
+    const pending = await c.env.DB.prepare(
+      `SELECT id FROM group_invites WHERE group_id = ? AND invitee_id = ? AND status = 'pending'`,
+    )
+      .bind(groupId, inviteeId)
+      .first();
+    if (pending) throw errors.conflict("That person already has a pending invite.");
+  }
   const created: string[] = [];
   for (const inviteeId of body.user_ids) {
-    if (!(await areFriends(c.env, user.id, inviteeId))) continue;
     const id = newId();
     const res = await c.env.DB.prepare(
       `INSERT OR IGNORE INTO group_invites (id, group_id, inviter_id, invitee_id, created_at) VALUES (?, ?, ?, ?, ?)`,

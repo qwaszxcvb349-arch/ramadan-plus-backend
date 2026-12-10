@@ -104,4 +104,17 @@ describe("RAMADAN CHAT", () => {
     });
     expect(res.status).toBe(400);
   });
+
+  it("refuses a whitespace-only message instead of storing it", async () => {
+    const a = await newUser("أ");
+    const b = await newUser("ب");
+    const { conversationId } = await befriend(a, b);
+    const res = await api(`/conversations/${conversationId}/messages`, {
+      token: a.token,
+      body: { client_id: "blank-body-1", type: "text", body: "   " },
+    });
+    expect(res.status).toBe(400);
+    const list = await api(`/conversations/${conversationId}/messages`, { token: b.token });
+    expect(list.body.items.length).toBe(0);
+  });
 });

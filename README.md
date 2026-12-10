@@ -44,7 +44,7 @@ docs/                 API contract, security model, test report
 
 ```bash
 npm install
-npm test                      # 49 tests, real workerd + real D1
+npm test                      # 52 tests, real workerd + real D1
 npx wrangler dev              # local server on :8787
 ```
 
