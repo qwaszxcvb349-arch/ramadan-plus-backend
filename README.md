@@ -7,6 +7,11 @@ Quran progress, notifications, and the assistant endpoint.
 This repo is separate from the Android app repo on purpose: the app's CI runs on every push to
 `ramadan-plus`, and a backend push landing there could cancel an app build.
 
+## Deployed
+
+- Base URL: https://ramadan-plus-backend.hmoo-al-king.workers.dev/v1
+- Health: https://ramadan-plus-backend.hmoo-al-king.workers.dev/v1/health
+
 ## Layout
 
 ```
