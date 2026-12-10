@@ -37,12 +37,26 @@ authRoutes.post("/anonymous", async (c) => {
   return c.json({ user: await serializeMe(c, c.env, user), tokens }, 201);
 });
 
+// Google sign-in is configured outside the code (a Google Cloud OAuth client id).
+// Until it is set, say so plainly instead of rejecting every token as invalid.
+export function requireGoogleConfigured(c: any) {
+  const id = c.env.GOOGLE_CLIENT_ID as string | undefined;
+  if (!id || id.startsWith("PENDING")) {
+    throw errors.unavailable(
+      "google_sign_in_unavailable",
+      "Google sign-in is not configured on this server yet. Use email or guest sign-in for now.",
+    );
+  }
+  return id;
+}
+
 authRoutes.post("/google", async (c) => {
   await enforceRateLimit(c.env, "auth", clientIp(c), 10, 60);
+  const clientId = requireGoogleConfigured(c);
   const body = await parseJson(c, deviceSchema.extend({ id_token: z.string().min(20) }));
   const identity = await verifyGoogleIdToken(
     body.id_token,
-    c.env.GOOGLE_CLIENT_ID,
+    clientId,
     c.env.GOOGLE_JWKS_URL ?? "https://www.googleapis.com/oauth2/v3/certs",
   );
   if (!identity) throw errors.unauthorized("Google token rejected.");
@@ -113,10 +127,11 @@ authRoutes.post("/email/login", async (c) => {
 
 authRoutes.post("/link/google", requireAuth, async (c) => {
   const { user, deviceId } = auth(c);
+  const clientId = requireGoogleConfigured(c);
   const body = await parseJson(c, z.object({ id_token: z.string().min(20) }));
   const identity = await verifyGoogleIdToken(
     body.id_token,
-    c.env.GOOGLE_CLIENT_ID,
+    clientId,
     c.env.GOOGLE_JWKS_URL ?? "https://www.googleapis.com/oauth2/v3/certs",
   );
   if (!identity) throw errors.unauthorized("Google token rejected.");

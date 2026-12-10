@@ -25,6 +25,7 @@ export const errors = {
   tooLarge: (message = "Payload too large.") => new ApiError("payload_too_large", 413, message),
   unsupportedType: (message = "Unsupported media type.") => new ApiError("unsupported_media_type", 415, message),
   internal: () => new ApiError("internal", 500, "Unexpected server error."),
+  unavailable: (code: string, message: string) => new ApiError(code, 503, message),
 };
 
 export function errorResponse(c: Context, err: unknown) {

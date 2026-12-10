@@ -2,13 +2,13 @@
 
 Command: `npm test` (vitest with `@cloudflare/vitest-pool-workers`).
 Runtime: the real Workers runtime (workerd) with a real D1 database. Not mocks, not Node.
-Result at the time of writing: **48 passed, 0 failed** (8 files).
+Result at the time of writing: **49 passed, 0 failed** (8 files).
 
 | file | covers |
 |---|---|
 | `tests/security.test.ts` (15) | conversation access, non-member 404, removed group member loses history, admin cannot remove owner, only sender deletes, blocks, search hiding, reserved/taken usernames, points amount ignored + replay, unknown points kind, media type/size/authorization, token rejection, refresh reuse revocation |
 | `tests/chat.test.ts` (6) | per-conversation seq, newest-first listing, idempotent resend, unread counts, cursor pagination, per-conversation search, foreign media rejected |
-| `tests/auth.test.ts` (6) | Google ID token: valid, wrong key, wrong audience, expired; email register/login/wrong password; no hash or salt in any profile response |
+| `tests/auth.test.ts` (7) | Google ID token: valid, wrong key, wrong audience, expired; email register/login/wrong password; no hash or salt in any profile response |
 | `tests/worship.test.ts` (8) | 30 stable deeds per day, single credit per deed, extra-deed swap, Fajr once per day + streak, future date refused, Quran progress last-write-wins, khatma completion issues a certificate, gifts only between friends |
 | `tests/points.test.ts` (4) | award table, level thresholds, accumulation with transaction log, khatma bonus once per plan |
 | `tests/deeds.test.ts` (5) | 45 deeds, 30 per day, deterministic, all 45 covered in 3 days, different per user |

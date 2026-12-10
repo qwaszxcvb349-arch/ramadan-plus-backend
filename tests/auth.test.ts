@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { api, freshIp } from "./helpers";
 import { verifyGoogleIdToken } from "../src/lib/crypto";
+import { requireGoogleConfigured } from "../src/routes/auth";
 
 function base64url(input: Uint8Array | ArrayBuffer): string {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
@@ -164,5 +165,19 @@ describe("email accounts", () => {
     const token = registered.body.tokens.access_token;
     const me = await api("/me", { token });
     expect(JSON.stringify(me.body)).not.toMatch(/password_hash|password_salt|pbkdf2/i);
+  });
+
+  it("says Google sign-in is not configured instead of rejecting every token as invalid", async () => {
+    const res = await api("/auth/google", {
+      ip: freshIp(),
+      body: { id_token: "x".repeat(40), device_id: "device-a" },
+    });
+    expect(res.status).toBe(503);
+    expect(res.body.error.code).toBe("google_sign_in_unavailable");
+    expect(res.body.error.message).toMatch(/not configured/i);
+    // Once a real client id is set, the guard steps aside and verification runs.
+    expect(requireGoogleConfigured({ env: { GOOGLE_CLIENT_ID: "123-abc.apps.googleusercontent.com" } })).toBe(
+      "123-abc.apps.googleusercontent.com",
+    );
   });
 });

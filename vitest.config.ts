@@ -17,7 +17,7 @@ export default defineWorkersConfig({
           bindings: {
             ENVIRONMENT: "test",
             JWT_SECRET: "test-secret-not-used-in-production",
-            GOOGLE_CLIENT_ID: "test-client-id.apps.googleusercontent.com",
+            GOOGLE_CLIENT_ID: "PENDING_APP_OAUTH_CLIENT_ID",
             ACCESS_TOKEN_TTL_SECONDS: "1800",
             REFRESH_TOKEN_TTL_SECONDS: "5184000",
             PBKDF2_ITERATIONS: "1000",
