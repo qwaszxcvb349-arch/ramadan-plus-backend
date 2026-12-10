@@ -1,0 +1,118 @@
+#!/usr/bin/env node
+// Drives the public API contract end to end against any base URL.
+//   node scripts/contract.mjs https://host/v1        (or CONTRACT_BASE_URL)
+// Exits 0 when every step matches the contract, 1 on the first divergence,
+// printing the request and the response that disagreed.
+const BASE = (process.argv[2] || process.env.CONTRACT_BASE_URL || "http://127.0.0.1:8787/v1").replace(/\/$/, "");
+const tag = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+let step = 0;
+
+function fail(name, req, res, why) {
+  console.error(`\nDIVERGENCE at step ${step}: ${name}`);
+  console.error(`  ${why}`);
+  console.error(`  request:  ${req.method} ${req.url}`);
+  if (req.body !== undefined) console.error(`  body:     ${JSON.stringify(req.body)}`);
+  console.error(`  response: ${res.status}`);
+  console.error(`  body:     ${typeof res.body === "string" ? res.body : JSON.stringify(res.body)}`);
+  process.exit(1);
+}
+
+async function call(name, method, path, { token, body, expect } = {}) {
+  step++;
+  const url = `${BASE}${path}`;
+  const headers = { "content-type": "application/json" };
+  if (token) headers.authorization = `Bearer ${token}`;
+  const res = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const text = await res.text();
+  let parsed = text;
+  try { parsed = text ? JSON.parse(text) : null; } catch { /* keep text */ }
+  const want = expect ?? [200, 201, 204];
+  if (!want.includes(res.status)) fail(name, { method, url, body }, { status: res.status, body: parsed }, `expected HTTP ${want.join("/")}`);
+  console.log(`ok ${String(step).padStart(2)} ${name} -> ${res.status}`);
+  return parsed;
+}
+
+function must(name, cond, detail) {
+  if (!cond) fail(name, { method: "-", url: "-" }, { status: "-", body: detail }, "assertion failed");
+}
+
+const email = (who) => `contract-${tag}-${who}@example.com`;
+const password = "contract-password-1";
+
+// 1. two accounts
+const a = await call("register account A", "POST", "/auth/email/register", {
+  body: { email: email("a"), password, display_name: "أحمد", device_id: `dev-a-${tag}` },
+});
+const b = await call("register account B", "POST", "/auth/email/register", {
+  body: { email: email("b"), password, display_name: "مريم", device_id: `dev-b-${tag}` },
+});
+const A = { token: a.tokens.access_token, id: a.user.id };
+const B = { token: b.tokens.access_token, id: b.user.id };
+must("register account A", A.token && A.id, a);
+must("register account B", B.token && B.id, b);
+
+// 2. friendship
+await call("A asks B to be friends", "POST", "/friends/requests", { token: A.token, body: { user_id: B.id } });
+const pending = await call("B lists incoming requests", "GET", "/friends/requests", { token: B.token });
+const request = (pending.items ?? pending.requests ?? []).find(
+  (r) => (r.direction ?? "incoming") === "incoming" && (r.user?.id ?? r.from_user_id ?? r.from?.id ?? r.user_id) === A.id,
+);
+must("B lists incoming requests", request, pending);
+await call("B accepts the request", "POST", `/friends/requests/${request.id}/accept`, { token: B.token });
+const friends = await call("A lists friends", "GET", "/friends", { token: A.token });
+must(
+  "A lists friends",
+  (friends.items ?? friends.friends ?? []).some((f) => (f.id ?? f.user?.id ?? f.friend?.id ?? f.user_id) === B.id),
+  friends,
+);
+
+// 3. direct conversation and a message both ways
+const direct = await call("A opens a direct conversation", "POST", "/conversations/direct", { token: A.token, body: { user_id: B.id } });
+const convId = direct.id ?? direct.conversation?.id;
+must("A opens a direct conversation", convId, direct);
+const sent = await call("A sends a message", "POST", `/conversations/${convId}/messages`, {
+  token: A.token,
+  body: { client_id: `cid-${tag}-1`, type: "text", body: "السلام عليكم" },
+});
+const seq = sent.seq ?? sent.message?.seq;
+must("A sends a message", seq !== undefined, sent);
+const history = await call("B reads the conversation", "GET", `/conversations/${convId}/messages`, { token: B.token });
+const got = (history.items ?? []).find((m) => m.body === "السلام عليكم");
+must("B reads the conversation", got, history);
+must("B reads the conversation", got.seq === seq, { expected_seq: seq, got });
+
+// 4. points: award once, then replay the same source and get nothing
+const source = `contract-${tag}`;
+const award = await call("A records a quran page", "POST", "/points/events", {
+  token: A.token,
+  body: { kind: "quran_page", source_id: source },
+});
+must("A records a quran page", award.awarded === 5 && award.duplicate === false, award);
+const replay = await call("A replays the same event", "POST", "/points/events", {
+  token: A.token,
+  body: { kind: "quran_page", source_id: source },
+});
+must("A replays the same event", replay.awarded === 0 && replay.duplicate === true, replay);
+must("A replays the same event", replay.balance === award.balance, { first: award, replay });
+
+// 5. group: member reads history, then loses it the moment they are removed
+const group = await call("A creates a group", "POST", "/groups", { token: A.token, body: { name: `عائلة ${tag}` } });
+const groupId = group.id ?? group.group?.id;
+must("A creates a group", groupId, group);
+const invite = await call("A invites B", "POST", `/groups/${groupId}/invites`, { token: A.token, body: { user_ids: [B.id] } });
+must("A invites B", (invite.created ?? []).length === 1, invite);
+await call("B accepts the invite", "POST", `/groups/invites/${invite.created[0]}/accept`, { token: B.token });
+const groupConv = await call("A opens the group conversation", "POST", "/conversations/group", { token: A.token, body: { group_id: groupId } });
+const gConvId = groupConv.id ?? groupConv.conversation?.id;
+must("A opens the group conversation", gConvId, groupConv);
+await call("A sends into the group", "POST", `/conversations/${gConvId}/messages`, {
+  token: A.token,
+  body: { client_id: `cid-${tag}-2`, type: "text", body: "رمضان كريم" },
+});
+const seen = await call("B reads the group history", "GET", `/conversations/${gConvId}/messages`, { token: B.token });
+must("B reads the group history", (seen.items ?? []).some((m) => m.body === "رمضان كريم"), seen);
+await call("A removes B from the group", "DELETE", `/groups/${groupId}/members/${B.id}`, { token: A.token, expect: [204] });
+await call("B can no longer read the group history", "GET", `/conversations/${gConvId}/messages`, { token: B.token, expect: [404] });
+await call("B can no longer read the group", "GET", `/groups/${groupId}`, { token: B.token, expect: [404] });
+
+console.log(`\nCONTRACT OK against ${BASE} (${step} calls)`);

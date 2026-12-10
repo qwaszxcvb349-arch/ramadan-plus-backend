@@ -14,7 +14,9 @@ This repo is separate from the Android app repo on purpose: the app's CI runs on
 The same three steps belong in a CI workflow; they live in `scripts/ci.sh` because
 the workflow file could not be pushed with the credential available at the time.
 
-Run the suite with `./scripts/ci.sh`. Two things to know before adding tests:
+Run the suite with `./scripts/ci.sh`, and drive the contract against a live host with
+`node scripts/contract.mjs https://<host>/v1` (exits non-zero on the first divergence and
+prints the request and response that disagreed). Two things to know before adding tests:
 storage isolation is off (`vitest.config.ts`) because a Durable Object WebSocket
 outlives a test and cannot be snapshotted, so tests must use unique ids and must
 not depend on another test's leftovers; and everything runs in real workerd

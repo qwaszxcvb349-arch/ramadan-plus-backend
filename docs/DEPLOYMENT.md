@@ -37,3 +37,32 @@ npx wrangler deploy
   the app's OAuth client ID (package name + SHA-1 registered in Google Cloud) is set.
 - `GROQ_API_KEY` is not set, so `/v1/assistant/ask` returns `503 assistant_unavailable` instead
   of a fake answer.
+
+## Known gap: the deployed worker is one build behind
+
+The worker at https://ramadan-plus-backend.hmoo-al-king.workers.dev is running commit
+**d016f05**. The repo is ahead of it (see `git log`). One behaviour differs, and only one:
+
+- `POST /v1/auth/google` on the live host still answers `401 unauthorized` ("Google token
+  rejected") because it predates the configuration check.
+- The repo answers `503 google_sign_in_unavailable` with a plain message, which is what
+  `docs/API_SPECIFICATION.md` now documents. This is the behaviour the app should expect
+  once deployed.
+
+Nothing else differs. The fix is one deploy:
+
+```bash
+export CLOUDFLARE_API_TOKEN=...   # scoped: Workers Scripts, D1, KV, Account Settings Read
+npx wrangler deploy
+```
+
+Do it with a token created for the deploy and revoked right after; the account has no
+standing deploy token and should not keep one. Verify the change with
+`curl -s -o /dev/null -w '%{http_code}' -X POST https://ramadan-plus-backend.hmoo-al-king.workers.dev/v1/auth/google`
+(503 means deployed, 401 means still behind).
+
+## Contract check
+
+`node scripts/contract.mjs <base-url>` drives the whole contract against a live host and
+exits non-zero on the first divergence, printing the request and response. Point it at the
+deployed host or a local `wrangler dev`. It creates two throwaway accounts per run.
