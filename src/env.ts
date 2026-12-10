@@ -1,0 +1,24 @@
+export interface Env {
+  DB: D1Database;
+  MEDIA: R2Bucket;
+  INBOX: DurableObjectNamespace;
+  ENVIRONMENT: string;
+  JWT_SECRET: string;
+  GOOGLE_CLIENT_ID: string;
+  GOOGLE_JWKS_URL?: string;
+  ACCESS_TOKEN_TTL_SECONDS: string;
+  REFRESH_TOKEN_TTL_SECONDS: string;
+  PBKDF2_ITERATIONS: string;
+  ASSISTANT_DAILY_LIMIT: string;
+  ASSISTANT_MODEL: string;
+  GROQ_API_KEY: string;
+  GROQ_BASE_URL?: string;
+  MEDIA_MAX_IMAGE_BYTES: string;
+  MEDIA_MAX_VOICE_BYTES: string;
+  MEDIA_MAX_STICKER_BYTES: string;
+}
+
+export interface AuthUser {
+  id: string;
+  deviceId: string;
+}

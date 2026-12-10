@@ -1,0 +1,41 @@
+name = "ramadan-plus-backend"
+main = "src/index.ts"
+compatibility_date = "2024-12-05"
+compatibility_flags = ["nodejs_compat"]
+
+# Free plan only. No paid features, no card on the account.
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ramadan-plus"
+database_id = "PLACEHOLDER"
+
+[[r2_buckets]]
+binding = "MEDIA"
+bucket_name = "ramadan-plus-media"
+
+[[durable_objects.bindings]]
+name = "INBOX"
+class_name = "Inbox"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Inbox"]
+
+[vars]
+ENVIRONMENT = "production"
+ACCESS_TOKEN_TTL_SECONDS = "1800"
+REFRESH_TOKEN_TTL_SECONDS = "5184000"
+PBKDF2_ITERATIONS = "100000"
+ASSISTANT_DAILY_LIMIT = "30"
+MEDIA_MAX_IMAGE_BYTES = "8388608"
+MEDIA_MAX_VOICE_BYTES = "5242880"
+MEDIA_MAX_STICKER_BYTES = "1048576"
+# GOOGLE_CLIENT_ID, JWT_SECRET, GROQ_API_KEY and ASSISTANT_MODEL are Worker secrets:
+#   wrangler secret put GOOGLE_CLIENT_ID
+#   wrangler secret put JWT_SECRET
+#   wrangler secret put GROQ_API_KEY
+# Never put them in this file or in the repo.
+
+[observability]
+enabled = true

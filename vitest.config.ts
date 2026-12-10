@@ -1,0 +1,30 @@
+import { defineWorkersConfig } from "@cloudflare/vitest-pool-workers/config";
+
+export default defineWorkersConfig({
+  test: {
+    testTimeout: 60000,
+    setupFiles: ["./tests/setup.ts"],
+    include: ["tests/**/*.test.ts"],
+    poolOptions: {
+      workers: {
+        singleWorker: true,
+        wrangler: { configPath: "./wrangler.toml" },
+        miniflare: {
+          compatibilityDate: "2024-12-05",
+          compatibilityFlags: ["nodejs_compat"],
+          bindings: {
+            ENVIRONMENT: "test",
+            JWT_SECRET: "test-secret-not-used-in-production",
+            GOOGLE_CLIENT_ID: "test-client-id.apps.googleusercontent.com",
+            ACCESS_TOKEN_TTL_SECONDS: "1800",
+            REFRESH_TOKEN_TTL_SECONDS: "5184000",
+            PBKDF2_ITERATIONS: "1000",
+            ASSISTANT_DAILY_LIMIT: "30",
+            ASSISTANT_MODEL: "test-model",
+            GROQ_API_KEY: "test-groq-key",
+          },
+        },
+      },
+    },
+  },
+});

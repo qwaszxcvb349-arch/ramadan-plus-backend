@@ -1,0 +1,521 @@
+import { Hono } from "hono";
+import { z } from "zod";
+import type { Context } from "hono";
+import type { App } from "../types";
+import type { Env } from "../env";
+import { auth, mediaUrl, publicUser, requireAuth } from "../lib/auth";
+import { errors, nowIso, parseJson } from "../lib/http";
+import { newCode, newId } from "../lib/ids";
+import { notify } from "../lib/notify";
+import { enforceRateLimit } from "../lib/ratelimit";
+import { areFriends, conversationMemberIds } from "../lib/social";
+
+const groupRoutes = new Hono<App>();
+
+async function groupView(c: Context<App>, groupId: string, userId: string) {
+  const group = await c.env.DB.prepare(`SELECT * FROM groups WHERE id = ?`).bind(groupId).first<any>();
+  if (!group) throw errors.notFound();
+  const membership = await c.env.DB.prepare(`SELECT role FROM group_members WHERE group_id = ? AND user_id = ?`)
+    .bind(groupId, userId)
+    .first<{ role: string }>();
+  if (!membership) throw errors.notFound();
+  const count = await c.env.DB.prepare(`SELECT COUNT(*) AS n FROM group_members WHERE group_id = ?`)
+    .bind(groupId)
+    .first<{ n: number }>();
+  const conversation = await c.env.DB.prepare(`SELECT id, last_message_at FROM conversations WHERE group_id = ?`)
+    .bind(groupId)
+    .first<{ id: string; last_message_at: string | null }>();
+  return {
+    id: group.id,
+    name: group.name,
+    description: group.description,
+    avatar_url: mediaUrl(c, group.avatar_media_id),
+    owner_id: group.owner_id,
+    my_role: membership.role,
+    member_count: count?.n ?? 0,
+    join_code: group.join_code,
+    conversation_id: conversation?.id ?? null,
+    last_message_at: conversation?.last_message_at ?? null,
+    created_at: group.created_at,
+  };
+}
+
+async function requireRole(c: Context<App>, groupId: string, roles: string[]) {
+  const { user } = auth(c);
+  const membership = await c.env.DB.prepare(`SELECT role FROM group_members WHERE group_id = ? AND user_id = ?`)
+    .bind(groupId, user.id)
+    .first<{ role: string }>();
+  if (!membership) throw errors.notFound();
+  if (!roles.includes(membership.role)) throw errors.forbidden("You do not have permission in this group.");
+  return { user, role: membership.role };
+}
+
+/** Adding a member touches both the group roster and its conversation in one batch. */
+async function addMember(env: Env, groupId: string, userId: string, role: "owner" | "admin" | "member") {
+  const conversation = await env.DB.prepare(`SELECT id FROM conversations WHERE group_id = ?`)
+    .bind(groupId)
+    .first<{ id: string }>();
+  const now = nowIso();
+  const statements = [
+    env.DB.prepare(`INSERT OR IGNORE INTO group_members (group_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)`)
+      .bind(groupId, userId, role, now),
+  ];
+  if (conversation) {
+    statements.push(
+      env.DB.prepare(`INSERT OR IGNORE INTO conversation_members (conversation_id, user_id, role, joined_at) VALUES (?, ?, 'member', ?)`)
+        .bind(conversation.id, userId, now),
+    );
+  }
+  await env.DB.batch(statements);
+}
+
+/** Removing a member must also drop the conversation membership, or the old history stays readable. */
+async function removeMember(env: Env, groupId: string, userId: string) {
+  const conversation = await env.DB.prepare(`SELECT id FROM conversations WHERE group_id = ?`)
+    .bind(groupId)
+    .first<{ id: string }>();
+  const statements = [
+    env.DB.prepare(`DELETE FROM group_members WHERE group_id = ? AND user_id = ?`).bind(groupId, userId),
+  ];
+  if (conversation) {
+    statements.push(
+      env.DB.prepare(`DELETE FROM conversation_members WHERE conversation_id = ? AND user_id = ?`)
+        .bind(conversation.id, userId),
+    );
+  }
+  await env.DB.batch(statements);
+}
+
+groupRoutes.post("/groups", requireAuth, async (c) => {
+  const { user } = auth(c);
+  await enforceRateLimit(c.env, "groups-create", user.id, 10, 86400);
+  const body = await parseJson(
+    c,
+    z.object({
+      name: z.string().min(2).max(60),
+      description: z.string().max(300).optional(),
+      avatar_media_id: z.string().max(40).optional(),
+    }),
+  );
+  const groupId = newId();
+  const conversationId = newId();
+  const now = nowIso();
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `INSERT INTO groups (id, name, description, avatar_media_id, owner_id, join_code, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(groupId, body.name, body.description ?? null, body.avatar_media_id ?? null, user.id, newCode(6), now, now),
+    c.env.DB.prepare(`INSERT INTO group_members (group_id, user_id, role, joined_at) VALUES (?, ?, 'owner', ?)`)
+      .bind(groupId, user.id, now),
+    c.env.DB.prepare(`INSERT INTO conversations (id, type, group_id, created_at) VALUES (?, 'group', ?, ?)`)
+      .bind(conversationId, groupId, now),
+    c.env.DB.prepare(`INSERT INTO conversation_members (conversation_id, user_id, role, joined_at) VALUES (?, ?, 'owner', ?)`)
+      .bind(conversationId, user.id, now),
+  ]);
+  return c.json(await groupView(c, groupId, user.id), 201);
+});
+
+groupRoutes.get("/groups", requireAuth, async (c) => {
+  const { user } = auth(c);
+  const rows = await c.env.DB.prepare(
+    `SELECT g.id FROM groups g JOIN group_members gm ON gm.group_id = g.id WHERE gm.user_id = ? ORDER BY g.created_at DESC LIMIT 100`,
+  )
+    .bind(user.id)
+    .all<{ id: string }>();
+  const items = [];
+  for (const row of rows.results) items.push(await groupView(c, row.id, user.id));
+  return c.json({ items, next_cursor: null });
+});
+
+groupRoutes.get("/groups/:id", requireAuth, async (c) => {
+  const { user } = auth(c);
+  return c.json(await groupView(c, c.req.param("id"), user.id));
+});
+
+groupRoutes.patch("/groups/:id", requireAuth, async (c) => {
+  const groupId = c.req.param("id");
+  await requireRole(c, groupId, ["owner", "admin"]);
+  const body = await parseJson(
+    c,
+    z.object({
+      name: z.string().min(2).max(60).optional(),
+      description: z.string().max(300).optional(),
+      avatar_media_id: z.string().max(40).optional(),
+      join_code_rotate: z.boolean().optional(),
+    }),
+  );
+  const newJoinCode = body.join_code_rotate ? newCode(6) : null;
+  await c.env.DB.prepare(
+    `UPDATE groups SET name = COALESCE(?, name), description = COALESCE(?, description),
+            avatar_media_id = COALESCE(?, avatar_media_id), join_code = COALESCE(?, join_code), updated_at = ?
+      WHERE id = ?`,
+  )
+    .bind(body.name ?? null, body.description ?? null, body.avatar_media_id ?? null, newJoinCode, nowIso(), groupId)
+    .run();
+  const { user } = auth(c);
+  const conversation = await c.env.DB.prepare(`SELECT id FROM conversations WHERE group_id = ?`).bind(groupId).first<{ id: string }>();
+  if (conversation) {
+    notify(c, c.env, await conversationMemberIds(c.env, conversation.id), "group.update", {
+      group_id: groupId,
+      kind: "renamed",
+    });
+  }
+  return c.json(await groupView(c, groupId, user.id));
+});
+
+groupRoutes.post("/groups/join", requireAuth, async (c) => {
+  const { user } = auth(c);
+  await enforceRateLimit(c.env, "groups-join", user.id, 20, 3600);
+  const body = await parseJson(c, z.object({ join_code: z.string().min(4).max(12) }));
+  const group = await c.env.DB.prepare(`SELECT * FROM groups WHERE join_code = ?`)
+    .bind(body.join_code.trim().toUpperCase())
+    .first<any>();
+  if (!group) throw errors.notFound("No group with that code.");
+  const already = await c.env.DB.prepare(`SELECT 1 AS ok FROM group_members WHERE group_id = ? AND user_id = ?`)
+    .bind(group.id, user.id)
+    .first();
+  if (already) throw errors.conflict("Already a member.");
+  await addMember(c.env, group.id, user.id, "member");
+  const conversation = await c.env.DB.prepare(`SELECT id FROM conversations WHERE group_id = ?`).bind(group.id).first<{ id: string }>();
+  if (conversation) {
+    notify(c, c.env, await conversationMemberIds(c.env, conversation.id), "group.update", {
+      group_id: group.id,
+      kind: "member_joined",
+      user: await publicUser(c, c.env, user.id),
+    });
+  }
+  return c.json(await groupView(c, group.id, user.id));
+});
+
+groupRoutes.post("/groups/:id/invites", requireAuth, async (c) => {
+  const groupId = c.req.param("id");
+  const { user } = await requireRole(c, groupId, ["owner", "admin", "member"]);
+  const body = await parseJson(c, z.object({ user_ids: z.array(z.string().max(40)).min(1).max(50) }));
+  const created: string[] = [];
+  for (const inviteeId of body.user_ids) {
+    if (!(await areFriends(c.env, user.id, inviteeId))) continue;
+    const id = newId();
+    const res = await c.env.DB.prepare(
+      `INSERT OR IGNORE INTO group_invites (id, group_id, inviter_id, invitee_id, created_at) VALUES (?, ?, ?, ?, ?)`,
+    )
+      .bind(id, groupId, user.id, inviteeId, nowIso())
+      .run();
+    if ((res.meta?.changes ?? 0) > 0) {
+      created.push(id);
+      notify(c, c.env, [inviteeId], "group.invite", {
+        invite_id: id,
+        group: await groupView(c, groupId, user.id),
+        from: await publicUser(c, c.env, user.id),
+      });
+    }
+  }
+  return c.json({ created }, 201);
+});
+
+groupRoutes.post("/groups/invites/:inviteId/accept", requireAuth, async (c) => {
+  const { user } = auth(c);
+  const invite = await c.env.DB.prepare(`SELECT * FROM group_invites WHERE id = ?`)
+    .bind(c.req.param("inviteId"))
+    .first<any>();
+  if (!invite || invite.invitee_id !== user.id) throw errors.notFound();
+  if (invite.status !== "pending") throw errors.conflict("Invite already handled.");
+  await c.env.DB.prepare(`UPDATE group_invites SET status = 'accepted' WHERE id = ?`).bind(invite.id).run();
+  await addMember(c.env, invite.group_id, user.id, "member");
+  return c.json(await groupView(c, invite.group_id, user.id));
+});
+
+groupRoutes.get("/groups/:id/members", requireAuth, async (c) => {
+  const { user } = auth(c);
+  const groupId = c.req.param("id");
+  const mine = await c.env.DB.prepare(`SELECT 1 AS ok FROM group_members WHERE group_id = ? AND user_id = ?`)
+    .bind(groupId, user.id)
+    .first();
+  if (!mine) throw errors.notFound();
+  const rows = await c.env.DB.prepare(
+    `SELECT gm.user_id, gm.role, gm.joined_at, u.display_name, u.avatar_media_id, COALESCE(pa.balance, 0) AS points
+       FROM group_members gm JOIN users u ON u.id = gm.user_id
+       LEFT JOIN point_accounts pa ON pa.user_id = gm.user_id
+      WHERE gm.group_id = ? ORDER BY gm.joined_at ASC LIMIT 200`,
+  )
+    .bind(groupId)
+    .all<any>();
+  return c.json({
+    items: rows.results.map((r: any) => ({
+      user_id: r.user_id,
+      display_name: r.display_name,
+      avatar_url: mediaUrl(c, r.avatar_media_id),
+      role: r.role,
+      joined_at: r.joined_at,
+      points: r.points,
+    })),
+    next_cursor: null,
+  });
+});
+
+groupRoutes.patch("/groups/:id/members/:userId", requireAuth, async (c) => {
+  const groupId = c.req.param("id");
+  const { user } = await requireRole(c, groupId, ["owner"]);
+  const targetId = c.req.param("userId");
+  const body = await parseJson(c, z.object({ role: z.enum(["admin", "member"]) }));
+  if (targetId === user.id) throw errors.validation({ role: "You cannot change your own role." });
+  const result = await c.env.DB.prepare(`UPDATE group_members SET role = ? WHERE group_id = ? AND user_id = ?`)
+    .bind(body.role, groupId, targetId)
+    .run();
+  if ((result.meta?.changes ?? 0) === 0) throw errors.notFound();
+  return c.json({ user_id: targetId, role: body.role });
+});
+
+groupRoutes.delete("/groups/:id/members/:userId", requireAuth, async (c) => {
+  const groupId = c.req.param("id");
+  const targetId = c.req.param("userId");
+  const { user, role } = await requireRole(c, groupId, ["owner", "admin"]);
+  if (targetId === user.id) throw errors.validation({ userId: "Use leave instead." });
+  const target = await c.env.DB.prepare(`SELECT role FROM group_members WHERE group_id = ? AND user_id = ?`)
+    .bind(groupId, targetId)
+    .first<{ role: string }>();
+  if (!target) throw errors.notFound();
+  if (target.role === "owner") throw errors.forbidden("The owner cannot be removed.");
+  if (target.role === "admin" && role !== "owner") throw errors.forbidden("Only the owner can remove an admin.");
+  // Roster and conversation membership go together: the removed member loses history immediately.
+  await removeMember(c.env, groupId, targetId);
+  const conversation = await c.env.DB.prepare(`SELECT id FROM conversations WHERE group_id = ?`).bind(groupId).first<{ id: string }>();
+  if (conversation) {
+    notify(c, c.env, await conversationMemberIds(c.env, conversation.id), "group.update", {
+      group_id: groupId,
+      kind: "member_left",
+      user_id: targetId,
+    });
+  }
+  return c.body(null, 204);
+});
+
+groupRoutes.post("/groups/:id/leave", requireAuth, async (c) => {
+  const groupId = c.req.param("id");
+  const { user, role } = await requireRole(c, groupId, ["owner", "admin", "member"]);
+  if (role === "owner") throw errors.forbidden("Transfer ownership or delete the group first.");
+  await removeMember(c.env, groupId, user.id);
+  return c.body(null, 204);
+});
+
+groupRoutes.delete("/groups/:id", requireAuth, async (c) => {
+  const groupId = c.req.param("id");
+  await requireRole(c, groupId, ["owner"]);
+  await c.env.DB.prepare(`DELETE FROM groups WHERE id = ?`).bind(groupId).run();
+  return c.body(null, 204);
+});
+
+groupRoutes.post("/groups/:id/reminders", requireAuth, async (c) => {
+  const groupId = c.req.param("id");
+  const { user } = await requireRole(c, groupId, ["owner", "admin"]);
+  const body = await parseJson(
+    c,
+    z.object({
+      text: z.string().min(1).max(300),
+      scheduled_at: z.string().min(10).max(40),
+      repeat: z.enum(["none", "daily"]).optional(),
+    }),
+  );
+  const id = newId();
+  await c.env.DB.prepare(
+    `INSERT INTO group_reminders (id, group_id, created_by, text, scheduled_at, repeat_rule, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  )
+    .bind(id, groupId, user.id, body.text, body.scheduled_at, body.repeat ?? "none", nowIso())
+    .run();
+  return c.json({ id, text: body.text, scheduled_at: body.scheduled_at, repeat: body.repeat ?? "none" }, 201);
+});
+
+groupRoutes.get("/groups/:id/leaderboard", requireAuth, async (c) => {
+  const groupId = c.req.param("id");
+  const { user } = await requireRole(c, groupId, ["owner", "admin", "member"]);
+  const rows = await c.env.DB.prepare(
+    `SELECT gm.user_id, u.display_name, u.avatar_media_id, COALESCE(pa.balance, 0) AS points
+       FROM group_members gm JOIN users u ON u.id = gm.user_id
+       LEFT JOIN point_accounts pa ON pa.user_id = gm.user_id
+      WHERE gm.group_id = ? ORDER BY points DESC LIMIT 100`,
+  )
+    .bind(groupId)
+    .all<any>();
+  return c.json({
+    items: rows.results.map((r: any) => ({
+      user_id: r.user_id,
+      display_name: r.display_name,
+      avatar_url: mediaUrl(c, r.avatar_media_id),
+      points: r.points,
+    })),
+    next_cursor: null,
+  });
+});
+
+groupRoutes.post("/groups/:id/challenges", requireAuth, async (c) => {
+  const groupId = c.req.param("id");
+  const { user } = await requireRole(c, groupId, ["owner", "admin"]);
+  const body = await parseJson(
+    c,
+    z.object({
+      title: z.string().min(2).max(80),
+      description: z.string().max(300).optional(),
+      target_type: z.enum(["quran_pages", "fajr_days", "deeds", "adhkar"]),
+      target_value: z.number().int().min(1).max(100000),
+      starts_at: z.string().min(10).max(40),
+      ends_at: z.string().min(10).max(40),
+    }),
+  );
+  const id = newId();
+  await c.env.DB.prepare(
+    `INSERT INTO challenges (id, group_id, created_by, title, description, target_type, target_value, starts_at, ends_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  )
+    .bind(id, groupId, user.id, body.title, body.description ?? null, body.target_type, body.target_value, body.starts_at, body.ends_at, nowIso())
+    .run();
+  const conversation = await c.env.DB.prepare(`SELECT id FROM conversations WHERE group_id = ?`).bind(groupId).first<{ id: string }>();
+  if (conversation) {
+    notify(c, c.env, await conversationMemberIds(c.env, conversation.id), "group.update", {
+      group_id: groupId,
+      kind: "challenge_created",
+      challenge_id: id,
+    });
+  }
+  return c.json({ id, ...body }, 201);
+});
+
+groupRoutes.post("/challenges/:challengeId/join", requireAuth, async (c) => {
+  const { user } = auth(c);
+  const challenge = await c.env.DB.prepare(`SELECT * FROM challenges WHERE id = ?`)
+    .bind(c.req.param("challengeId"))
+    .first<any>();
+  if (!challenge) throw errors.notFound();
+  const membership = await c.env.DB.prepare(`SELECT 1 AS ok FROM group_members WHERE group_id = ? AND user_id = ?`)
+    .bind(challenge.group_id, user.id)
+    .first();
+  if (!membership) throw errors.notFound();
+  await c.env.DB.prepare(`INSERT OR IGNORE INTO challenge_participants (challenge_id, user_id, joined_at) VALUES (?, ?, ?)`)
+    .bind(challenge.id, user.id, nowIso())
+    .run();
+  return c.body(null, 201);
+});
+
+groupRoutes.get("/challenges/:challengeId", requireAuth, async (c) => {
+  const { user } = auth(c);
+  const challenge = await c.env.DB.prepare(`SELECT * FROM challenges WHERE id = ?`)
+    .bind(c.req.param("challengeId"))
+    .first<any>();
+  if (!challenge) throw errors.notFound();
+  const membership = await c.env.DB.prepare(`SELECT 1 AS ok FROM group_members WHERE group_id = ? AND user_id = ?`)
+    .bind(challenge.group_id, user.id)
+    .first();
+  if (!membership) throw errors.notFound();
+  const rows = await c.env.DB.prepare(
+    `SELECT cp.user_id, cp.progress, u.display_name, u.avatar_media_id
+       FROM challenge_participants cp JOIN users u ON u.id = cp.user_id
+      WHERE cp.challenge_id = ? ORDER BY cp.progress DESC`,
+  )
+    .bind(challenge.id)
+    .all<any>();
+  return c.json({
+    ...challenge,
+    participants: rows.results.map((r: any) => ({
+      user_id: r.user_id,
+      display_name: r.display_name,
+      avatar_url: mediaUrl(c, r.avatar_media_id),
+      progress: r.progress,
+    })),
+  });
+});
+
+groupRoutes.post("/groups/:id/khatma", requireAuth, async (c) => {
+  const groupId = c.req.param("id");
+  const { user } = await requireRole(c, groupId, ["owner", "admin"]);
+  const members = await c.env.DB.prepare(`SELECT user_id FROM group_members WHERE group_id = ? ORDER BY joined_at ASC`)
+    .bind(groupId)
+    .all<{ user_id: string }>();
+  if (members.results.length === 0) throw errors.validation({ group: "No members." });
+  const khatmaId = newId();
+  const total = 604;
+  const per = Math.ceil(total / members.results.length);
+  const now = nowIso();
+  const statements = [
+    c.env.DB.prepare(`INSERT INTO group_khatmas (id, group_id, total_pages, created_by, created_at) VALUES (?, ?, ?, ?, ?)`)
+      .bind(khatmaId, groupId, total, user.id, now),
+  ];
+  members.results.forEach((m, index) => {
+    const from = index * per + 1;
+    const to = Math.min(total, (index + 1) * per);
+    if (from > total) return;
+    statements.push(
+      c.env.DB.prepare(
+        `INSERT INTO group_khatma_assignments (khatma_id, user_id, from_page, to_page, updated_at) VALUES (?, ?, ?, ?, ?)`,
+      ).bind(khatmaId, m.user_id, from, to, now),
+    );
+  });
+  await c.env.DB.batch(statements);
+  const conversation = await c.env.DB.prepare(`SELECT id FROM conversations WHERE group_id = ?`).bind(groupId).first<{ id: string }>();
+  if (conversation) {
+    notify(c, c.env, await conversationMemberIds(c.env, conversation.id), "group.update", {
+      group_id: groupId,
+      kind: "khatma_started",
+      khatma_id: khatmaId,
+    });
+  }
+  return c.json(await khatmaView(c, khatmaId, user.id), 201);
+});
+
+async function khatmaView(c: Context<App>, khatmaId: string, userId: string) {
+  const khatma = await c.env.DB.prepare(`SELECT * FROM group_khatmas WHERE id = ?`).bind(khatmaId).first<any>();
+  if (!khatma) throw errors.notFound();
+  const member = await c.env.DB.prepare(`SELECT 1 AS ok FROM group_members WHERE group_id = ? AND user_id = ?`)
+    .bind(khatma.group_id, userId)
+    .first();
+  if (!member) throw errors.notFound();
+  const rows = await c.env.DB.prepare(
+    `SELECT a.*, u.display_name FROM group_khatma_assignments a JOIN users u ON u.id = a.user_id WHERE a.khatma_id = ?`,
+  )
+    .bind(khatmaId)
+    .all<any>();
+  const totalRead = rows.results.reduce((sum: number, r: any) => sum + r.pages_read, 0);
+  return {
+    id: khatma.id,
+    group_id: khatma.group_id,
+    total_pages: khatma.total_pages,
+    pages_read: totalRead,
+    assignments: rows.results.map((r: any) => ({
+      user_id: r.user_id,
+      display_name: r.display_name,
+      from_page: r.from_page,
+      to_page: r.to_page,
+      pages_read: r.pages_read,
+    })),
+    created_at: khatma.created_at,
+  };
+}
+
+groupRoutes.get("/groups/:id/khatma", requireAuth, async (c) => {
+  const groupId = c.req.param("id");
+  const { user } = await requireRole(c, groupId, ["owner", "admin", "member"]);
+  const khatma = await c.env.DB.prepare(`SELECT id FROM group_khatmas WHERE group_id = ? ORDER BY created_at DESC LIMIT 1`)
+    .bind(groupId)
+    .first<{ id: string }>();
+  if (!khatma) throw errors.notFound("No group khatma yet.");
+  return c.json(await khatmaView(c, khatma.id, user.id));
+});
+
+groupRoutes.post("/groups/:id/khatma/progress", requireAuth, async (c) => {
+  const groupId = c.req.param("id");
+  const { user } = await requireRole(c, groupId, ["owner", "admin", "member"]);
+  const body = await parseJson(c, z.object({ pages_read: z.number().int().min(0).max(604) }));
+  const khatma = await c.env.DB.prepare(`SELECT id FROM group_khatmas WHERE group_id = ? ORDER BY created_at DESC LIMIT 1`)
+    .bind(groupId)
+    .first<{ id: string }>();
+  if (!khatma) throw errors.notFound("No group khatma yet.");
+  const assignment = await c.env.DB.prepare(`SELECT * FROM group_khatma_assignments WHERE khatma_id = ? AND user_id = ?`)
+    .bind(khatma.id, user.id)
+    .first<any>();
+  if (!assignment) throw errors.notFound();
+  const capped = Math.min(body.pages_read, assignment.to_page - assignment.from_page + 1);
+  await c.env.DB.prepare(`UPDATE group_khatma_assignments SET pages_read = ?, updated_at = ? WHERE khatma_id = ? AND user_id = ?`)
+    .bind(capped, nowIso(), khatma.id, user.id)
+    .run();
+  return c.json(await khatmaView(c, khatma.id, user.id));
+});
+
+export default groupRoutes;

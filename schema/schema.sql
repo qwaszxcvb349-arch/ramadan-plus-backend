@@ -1,0 +1,475 @@
+-- RAMADAN+ backend schema (Cloudflare D1 / SQLite)
+-- Applied with: wrangler d1 execute ramadan-plus --remote --file=./schema/schema.sql
+-- Every statement is idempotent so a re-run is safe.
+
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS users (
+  id                TEXT PRIMARY KEY,
+  account_type      TEXT NOT NULL CHECK (account_type IN ('anonymous','google','email')),
+  email             TEXT,
+  email_verified    INTEGER NOT NULL DEFAULT 0,
+  password_hash     TEXT,
+  password_salt     TEXT,
+  google_sub        TEXT,
+  display_name      TEXT NOT NULL,
+  username          TEXT,
+  username_changed_at TEXT,
+  username_change_count INTEGER NOT NULL DEFAULT 0,
+  avatar_media_id   TEXT,
+  bio               TEXT,
+  country           TEXT,
+  timezone          TEXT NOT NULL DEFAULT 'Africa/Cairo',
+  friend_code       TEXT NOT NULL,
+  is_suspended      INTEGER NOT NULL DEFAULT 0,
+  created_at        TEXT NOT NULL,
+  updated_at        TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_users_username ON users(username) WHERE username IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_users_email ON users(email) WHERE email IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_users_google ON users(google_sub) WHERE google_sub IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_users_friend_code ON users(friend_code);
+
+CREATE TABLE IF NOT EXISTS devices (
+  id           TEXT PRIMARY KEY,
+  user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  device_key   TEXT NOT NULL,
+  name         TEXT,
+  platform     TEXT,
+  fcm_token    TEXT,
+  locale       TEXT NOT NULL DEFAULT 'ar',
+  last_seen_at TEXT NOT NULL,
+  created_at   TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_devices_user_key ON devices(user_id, device_key);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  id                TEXT PRIMARY KEY,
+  user_id           TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  device_id         TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+  refresh_hash      TEXT NOT NULL UNIQUE,
+  issued_at         TEXT NOT NULL,
+  expires_at        TEXT NOT NULL,
+  rotated_at        TEXT,
+  revoked_at        TEXT,
+  replaced_by       TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS ix_sessions_device ON sessions(device_id);
+
+CREATE TABLE IF NOT EXISTS password_resets (
+  token_hash TEXT PRIMARY KEY,
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at TEXT NOT NULL,
+  used_at    TEXT
+);
+
+CREATE TABLE IF NOT EXISTS user_settings (
+  user_id            TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  phone_visible_to_friends INTEGER NOT NULL DEFAULT 0,
+  read_receipts      INTEGER NOT NULL DEFAULT 1,
+  status_visibility  TEXT NOT NULL DEFAULT 'friends',
+  notif_prayer       INTEGER NOT NULL DEFAULT 1,
+  notif_suhoor       INTEGER NOT NULL DEFAULT 1,
+  notif_iftar        INTEGER NOT NULL DEFAULT 1,
+  notif_adhkar       INTEGER NOT NULL DEFAULT 1,
+  notif_wird         INTEGER NOT NULL DEFAULT 1,
+  notif_fajr         INTEGER NOT NULL DEFAULT 1,
+  notif_daily_deed   INTEGER NOT NULL DEFAULT 1,
+  notif_messages     INTEGER NOT NULL DEFAULT 1,
+  notif_gifts        INTEGER NOT NULL DEFAULT 1,
+  notif_groups       INTEGER NOT NULL DEFAULT 1,
+  quiet_hours_enabled INTEGER NOT NULL DEFAULT 0,
+  quiet_from         TEXT,
+  quiet_to           TEXT,
+  locale             TEXT NOT NULL DEFAULT 'ar',
+  theme              TEXT NOT NULL DEFAULT 'dark',
+  updated_at         TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS friend_requests (
+  id           TEXT PRIMARY KEY,
+  from_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  to_user_id   TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  message      TEXT,
+  status       TEXT NOT NULL CHECK (status IN ('pending','accepted','declined','cancelled')),
+  created_at   TEXT NOT NULL,
+  responded_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_friend_requests_pending
+  ON friend_requests(from_user_id, to_user_id) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS ix_friend_requests_to ON friend_requests(to_user_id, status);
+
+CREATE TABLE IF NOT EXISTS friends (
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  friend_id  TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, friend_id),
+  CHECK (user_id < friend_id)
+);
+
+CREATE TABLE IF NOT EXISTS blocks (
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  blocked_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, blocked_id)
+);
+
+CREATE TABLE IF NOT EXISTS reports (
+  id             TEXT PRIMARY KEY,
+  reporter_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  target_user_id TEXT NOT NULL,
+  target_type    TEXT NOT NULL,
+  target_id      TEXT,
+  reason         TEXT NOT NULL,
+  note           TEXT,
+  status         TEXT NOT NULL DEFAULT 'open',
+  created_at     TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS statuses (
+  id         TEXT PRIMARY KEY,
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  type       TEXT NOT NULL,
+  body       TEXT,
+  metadata   TEXT,
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_statuses_user ON statuses(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS groups (
+  id            TEXT PRIMARY KEY,
+  name          TEXT NOT NULL,
+  description   TEXT,
+  avatar_media_id TEXT,
+  owner_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  join_code     TEXT NOT NULL,
+  visibility    TEXT NOT NULL DEFAULT 'private',
+  created_at    TEXT NOT NULL,
+  updated_at    TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_groups_join_code ON groups(join_code);
+
+CREATE TABLE IF NOT EXISTS group_members (
+  group_id  TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+  user_id   TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role      TEXT NOT NULL CHECK (role IN ('owner','admin','member')),
+  joined_at TEXT NOT NULL,
+  PRIMARY KEY (group_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS ix_group_members_user ON group_members(user_id);
+
+CREATE TABLE IF NOT EXISTS group_invites (
+  id           TEXT PRIMARY KEY,
+  group_id     TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+  inviter_id   TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  invitee_id   TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  status       TEXT NOT NULL DEFAULT 'pending',
+  created_at   TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_group_invites_pending
+  ON group_invites(group_id, invitee_id) WHERE status = 'pending';
+
+CREATE TABLE IF NOT EXISTS group_reminders (
+  id           TEXT PRIMARY KEY,
+  group_id     TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+  created_by   TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  text         TEXT NOT NULL,
+  scheduled_at TEXT NOT NULL,
+  repeat_rule  TEXT NOT NULL DEFAULT 'none',
+  created_at   TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS challenges (
+  id            TEXT PRIMARY KEY,
+  group_id      TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+  created_by    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title         TEXT NOT NULL,
+  description   TEXT,
+  target_type   TEXT NOT NULL,
+  target_value  INTEGER NOT NULL,
+  starts_at     TEXT NOT NULL,
+  ends_at       TEXT NOT NULL,
+  created_at    TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS challenge_participants (
+  challenge_id TEXT NOT NULL REFERENCES challenges(id) ON DELETE CASCADE,
+  user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  progress     INTEGER NOT NULL DEFAULT 0,
+  joined_at    TEXT NOT NULL,
+  PRIMARY KEY (challenge_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS group_khatmas (
+  id          TEXT PRIMARY KEY,
+  group_id    TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+  total_pages INTEGER NOT NULL DEFAULT 604,
+  created_by  TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_group_khatmas_group ON group_khatmas(group_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS group_khatma_assignments (
+  khatma_id       TEXT NOT NULL REFERENCES group_khatmas(id) ON DELETE CASCADE,
+  user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  from_page       INTEGER NOT NULL,
+  to_page         INTEGER NOT NULL,
+  pages_read      INTEGER NOT NULL DEFAULT 0,
+  updated_at      TEXT NOT NULL,
+  PRIMARY KEY (khatma_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS conversations (
+  id              TEXT PRIMARY KEY,
+  type            TEXT NOT NULL CHECK (type IN ('direct','group')),
+  group_id        TEXT REFERENCES groups(id) ON DELETE CASCADE,
+  direct_key      TEXT,
+  created_at      TEXT NOT NULL,
+  last_message_at TEXT,
+  last_seq        INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_conversations_direct ON conversations(direct_key) WHERE direct_key IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_conversations_group ON conversations(group_id) WHERE group_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS conversation_members (
+  conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role            TEXT NOT NULL DEFAULT 'member',
+  last_read_seq   INTEGER NOT NULL DEFAULT 0,
+  muted           INTEGER NOT NULL DEFAULT 0,
+  joined_at       TEXT NOT NULL,
+  PRIMARY KEY (conversation_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS ix_conversation_members_user ON conversation_members(user_id);
+
+CREATE TABLE IF NOT EXISTS media (
+  id          TEXT PRIMARY KEY,
+  owner_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind        TEXT NOT NULL,
+  mime_type   TEXT NOT NULL,
+  byte_size   INTEGER NOT NULL,
+  width       INTEGER,
+  height      INTEGER,
+  duration_ms INTEGER,
+  r2_key      TEXT NOT NULL,
+  sha256      TEXT,
+  created_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+  id                  TEXT PRIMARY KEY,
+  conversation_id     TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  seq                 INTEGER NOT NULL,
+  sender_id           TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  type                TEXT NOT NULL,
+  body                TEXT,
+  media_id            TEXT REFERENCES media(id) ON DELETE SET NULL,
+  metadata            TEXT,
+  reply_to_message_id TEXT,
+  client_id           TEXT NOT NULL,
+  created_at          TEXT NOT NULL,
+  edited_at           TEXT,
+  deleted_at          TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_messages_seq ON messages(conversation_id, seq);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_messages_client ON messages(conversation_id, sender_id, client_id);
+CREATE INDEX IF NOT EXISTS ix_messages_conversation ON messages(conversation_id, seq DESC);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+  body, content='messages', content_rowid='rowid'
+);
+CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
+  INSERT INTO messages_fts(rowid, body) VALUES (new.rowid, COALESCE(new.body,''));
+END;
+CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
+  INSERT INTO messages_fts(messages_fts, rowid, body) VALUES('delete', old.rowid, COALESCE(old.body,''));
+END;
+CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE ON messages BEGIN
+  INSERT INTO messages_fts(messages_fts, rowid, body) VALUES('delete', old.rowid, COALESCE(old.body,''));
+  INSERT INTO messages_fts(rowid, body) VALUES (new.rowid, COALESCE(new.body,''));
+END;
+
+CREATE TABLE IF NOT EXISTS message_receipts (
+  message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  state      TEXT NOT NULL CHECK (state IN ('delivered','read')),
+  at         TEXT NOT NULL,
+  PRIMARY KEY (message_id, user_id, state)
+);
+
+CREATE TABLE IF NOT EXISTS gifts (
+  id           TEXT PRIMARY KEY,
+  name_ar      TEXT NOT NULL,
+  emoji        TEXT NOT NULL,
+  description_ar TEXT,
+  category     TEXT NOT NULL,
+  active       INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS user_gifts (
+  id              TEXT PRIMARY KEY,
+  gift_id         TEXT NOT NULL REFERENCES gifts(id),
+  from_user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  to_user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  message         TEXT,
+  conversation_id TEXT,
+  created_at      TEXT NOT NULL,
+  thanked_at      TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_user_gifts_to ON user_gifts(to_user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS point_accounts (
+  user_id     TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  balance     INTEGER NOT NULL DEFAULT 0,
+  level       INTEGER NOT NULL DEFAULT 1,
+  updated_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS point_events (
+  id         TEXT PRIMARY KEY,
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind       TEXT NOT NULL,
+  source_id  TEXT NOT NULL,
+  amount     INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_point_events ON point_events(user_id, kind, source_id);
+
+CREATE TABLE IF NOT EXISTS point_transactions (
+  id            TEXT PRIMARY KEY,
+  user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind          TEXT NOT NULL,
+  amount        INTEGER NOT NULL,
+  balance_after INTEGER NOT NULL,
+  source_id     TEXT,
+  created_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_point_transactions_user ON point_transactions(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS badges (
+  id        TEXT PRIMARY KEY,
+  name_ar   TEXT NOT NULL,
+  icon      TEXT NOT NULL,
+  rule_kind TEXT,
+  rule_value INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS user_badges (
+  user_id   TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  badge_id  TEXT NOT NULL REFERENCES badges(id),
+  earned_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, badge_id)
+);
+
+CREATE TABLE IF NOT EXISTS certificates (
+  id         TEXT PRIMARY KEY,
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  type       TEXT NOT NULL,
+  title_ar   TEXT NOT NULL,
+  serial     TEXT NOT NULL,
+  issued_at  TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_certificates_user_type ON certificates(user_id, type, serial);
+
+CREATE TABLE IF NOT EXISTS daily_assignments (
+  id          TEXT PRIMARY KEY,
+  user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  ramadan_day INTEGER NOT NULL,
+  date        TEXT NOT NULL,
+  deed_id     TEXT NOT NULL,
+  position    INTEGER NOT NULL,
+  completed_at TEXT,
+  created_at  TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_daily_assignments ON daily_assignments(user_id, date, deed_id);
+CREATE INDEX IF NOT EXISTS ix_daily_assignments_user_date ON daily_assignments(user_id, date);
+
+CREATE TABLE IF NOT EXISTS fajr_records (
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  date       TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, date)
+);
+
+CREATE TABLE IF NOT EXISTS quran_progress (
+  user_id           TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  surah             INTEGER NOT NULL,
+  ayah              INTEGER NOT NULL,
+  page              INTEGER NOT NULL,
+  juz               INTEGER NOT NULL,
+  client_updated_at TEXT NOT NULL,
+  updated_at        TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS quran_bookmarks (
+  id         TEXT PRIMARY KEY,
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  surah      INTEGER NOT NULL,
+  ayah       INTEGER NOT NULL,
+  page       INTEGER NOT NULL,
+  label      TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_quran_bookmarks_user ON quran_bookmarks(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS quran_notes (
+  id         TEXT PRIMARY KEY,
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  surah      INTEGER NOT NULL,
+  ayah       INTEGER NOT NULL,
+  body       TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_quran_notes_user ON quran_notes(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS khatma_plans (
+  id            TEXT PRIMARY KEY,
+  user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  pages_per_day INTEGER NOT NULL,
+  start_date    TEXT NOT NULL,
+  status        TEXT NOT NULL DEFAULT 'active',
+  completed_at  TEXT,
+  created_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_khatma_plans_user ON khatma_plans(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS khatma_progress (
+  plan_id    TEXT NOT NULL REFERENCES khatma_plans(id) ON DELETE CASCADE,
+  date       TEXT NOT NULL,
+  pages_read INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (plan_id, date)
+);
+
+CREATE TABLE IF NOT EXISTS notifications (
+  id         TEXT PRIMARY KEY,
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  type       TEXT NOT NULL,
+  title_ar   TEXT NOT NULL,
+  body_ar    TEXT,
+  data       TEXT,
+  read_at    TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_notifications_user ON notifications(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS assistant_messages (
+  id         TEXT PRIMARY KEY,
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  question   TEXT NOT NULL,
+  answer     TEXT NOT NULL,
+  sources    TEXT,
+  confidence TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_assistant_messages_user ON assistant_messages(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS rate_limits (
+  key          TEXT NOT NULL,
+  window_start INTEGER NOT NULL,
+  count        INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (key, window_start)
+);

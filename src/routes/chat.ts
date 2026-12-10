@@ -1,0 +1,374 @@
+import { Hono } from "hono";
+import { z } from "zod";
+import type { Context } from "hono";
+import type { Env } from "../env";
+import type { App } from "../types";
+import { auth, mediaUrl, publicUser, requireAuth } from "../lib/auth";
+import { decodeCursor, encodeCursor, errors, nowIso, parseJson } from "../lib/http";
+import { newId } from "../lib/ids";
+import { notify } from "../lib/notify";
+import { enforceRateLimit } from "../lib/ratelimit";
+import {
+  areFriends,
+  conversationMember,
+  conversationMemberIds,
+  ensureDirectConversation,
+  isBlockedEitherWay,
+} from "../lib/social";
+
+const chat = new Hono<App>();
+
+async function serializeMessage(c: Context<App>, env: Env, row: any) {
+  return {
+    id: row.id,
+    conversation_id: row.conversation_id,
+    seq: row.seq,
+    sender: {
+      user_id: row.sender_id,
+      display_name: row.display_name,
+      avatar_url: mediaUrl(c, row.avatar_media_id),
+    },
+    type: row.type,
+    body: row.body,
+    media: row.media_id
+      ? { id: row.media_id, url: mediaUrl(c, row.media_id), kind: row.media_kind, mime_type: row.media_mime }
+      : null,
+    metadata: row.metadata ? JSON.parse(row.metadata) : {},
+    reply_to_message_id: row.reply_to_message_id,
+    state: row.state ?? "sent",
+    created_at: row.created_at,
+    edited_at: row.edited_at,
+    deleted_at: row.deleted_at,
+  };
+}
+
+const MESSAGE_SELECT = `
+  SELECT m.*, u.display_name, u.avatar_media_id,
+         md.kind AS media_kind, md.mime_type AS media_mime
+    FROM messages m
+    JOIN users u ON u.id = m.sender_id
+    LEFT JOIN media md ON md.id = m.media_id
+`;
+
+/** Membership is the only key to a conversation. A removed member gets 404, never a partial view. */
+async function requireMember(c: Context<App>, conversationId: string) {
+  const { user } = auth(c);
+  const member = await conversationMember(c.env, conversationId, user.id);
+  if (!member) throw errors.notFound();
+  const conversation = await c.env.DB.prepare(`SELECT * FROM conversations WHERE id = ?`)
+    .bind(conversationId)
+    .first<any>();
+  if (!conversation) throw errors.notFound();
+  return { user, member, conversation };
+}
+
+chat.post("/conversations/direct", requireAuth, async (c) => {
+  const { user } = auth(c);
+  const body = await parseJson(c, z.object({ user_id: z.string().max(40) }));
+  if (body.user_id === user.id) throw errors.validation({ user_id: "Cannot open a chat with yourself." });
+  if (!(await areFriends(c.env, user.id, body.user_id))) throw errors.forbidden("You can only message accepted friends.");
+  if (await isBlockedEitherWay(c.env, user.id, body.user_id)) throw errors.forbidden("Not available.");
+  const id = await ensureDirectConversation(c.env, user.id, body.user_id);
+  return c.json(await conversationView(c, id));
+});
+
+chat.post("/conversations/group", requireAuth, async (c) => {
+  const { user } = auth(c);
+  const body = await parseJson(c, z.object({ group_id: z.string().max(40) }));
+  const membership = await c.env.DB.prepare(`SELECT role FROM group_members WHERE group_id = ? AND user_id = ?`)
+    .bind(body.group_id, user.id)
+    .first();
+  if (!membership) throw errors.notFound();
+  const conversation = await c.env.DB.prepare(`SELECT id FROM conversations WHERE group_id = ?`)
+    .bind(body.group_id)
+    .first<{ id: string }>();
+  if (!conversation) throw errors.notFound();
+  return c.json(await conversationView(c, conversation.id));
+});
+
+chat.get("/conversations", requireAuth, async (c) => {
+  const { user } = auth(c);
+  const rows = await c.env.DB.prepare(
+    `SELECT c.*, cm.last_read_seq FROM conversations c
+       JOIN conversation_members cm ON cm.conversation_id = c.id AND cm.user_id = ?1
+      ORDER BY COALESCE(c.last_message_at, c.created_at) DESC
+      LIMIT 50`,
+  )
+    .bind(user.id)
+    .all<any>();
+  const items = [];
+  for (const row of rows.results) {
+    const unread = await c.env.DB.prepare(
+      `SELECT COUNT(*) AS n FROM messages WHERE conversation_id = ? AND seq > ? AND sender_id != ?`,
+    )
+      .bind(row.id, row.last_read_seq, user.id)
+      .first<{ n: number }>();
+    const last = await c.env.DB.prepare(`${MESSAGE_SELECT} WHERE m.conversation_id = ? ORDER BY m.seq DESC LIMIT 1`)
+      .bind(row.id)
+      .first<any>();
+    items.push({
+      id: row.id,
+      type: row.type,
+      group_id: row.group_id,
+      peer: row.type === "direct" ? await directPeer(c, row.id, user.id) : null,
+      group: row.type === "group" ? await groupSummary(c, row.group_id) : null,
+      last_message: last ? await serializeMessage(c, c.env, last) : null,
+      unread_count: unread?.n ?? 0,
+      my_last_read_seq: row.last_read_seq,
+      last_message_at: row.last_message_at,
+      created_at: row.created_at,
+    });
+  }
+  return c.json({ items, next_cursor: null });
+});
+
+async function directPeer(c: Context<App>, conversationId: string, userId: string) {
+  const row = await c.env.DB.prepare(
+    `SELECT user_id FROM conversation_members WHERE conversation_id = ? AND user_id != ? LIMIT 1`,
+  )
+    .bind(conversationId, userId)
+    .first<{ user_id: string }>();
+  return row ? publicUser(c, c.env, row.user_id) : null;
+}
+
+async function groupSummary(c: Context<App>, groupId: string | null) {
+  if (!groupId) return null;
+  const row = await c.env.DB.prepare(`SELECT id, name, avatar_media_id FROM groups WHERE id = ?`)
+    .bind(groupId)
+    .first<any>();
+  if (!row) return null;
+  return { id: row.id, name: row.name, avatar_url: mediaUrl(c, row.avatar_media_id) };
+}
+
+async function conversationView(c: Context<App>, conversationId: string) {
+  const { user } = auth(c);
+  const conversation = await c.env.DB.prepare(`SELECT * FROM conversations WHERE id = ?`)
+    .bind(conversationId)
+    .first<any>();
+  if (!conversation) throw errors.notFound();
+  const members = await c.env.DB.prepare(
+    `SELECT cm.user_id, cm.role, u.display_name, u.avatar_media_id
+       FROM conversation_members cm JOIN users u ON u.id = cm.user_id
+      WHERE cm.conversation_id = ? ORDER BY cm.joined_at ASC`,
+  )
+    .bind(conversationId)
+    .all<any>();
+  const mine = await c.env.DB.prepare(`SELECT last_read_seq FROM conversation_members WHERE conversation_id = ? AND user_id = ?`)
+    .bind(conversationId, user.id)
+    .first<{ last_read_seq: number }>();
+  return {
+    id: conversation.id,
+    type: conversation.type,
+    group_id: conversation.group_id,
+    peer: conversation.type === "direct" ? await directPeer(c, conversation.id, user.id) : null,
+    group: conversation.type === "group" ? await groupSummary(c, conversation.group_id) : null,
+    members: members.results.map((m: any) => ({
+      user_id: m.user_id,
+      display_name: m.display_name,
+      avatar_url: mediaUrl(c, m.avatar_media_id),
+      role: m.role,
+    })),
+    last_message: null,
+    unread_count: 0,
+    my_last_read_seq: mine?.last_read_seq ?? 0,
+    created_at: conversation.created_at,
+  };
+}
+
+chat.get("/conversations/:id", requireAuth, async (c) => {
+  const { conversation } = await requireMember(c, c.req.param("id"));
+  return c.json(await conversationView(c, conversation.id));
+});
+
+chat.get("/conversations/:id/messages", requireAuth, async (c) => {
+  const { conversation } = await requireMember(c, c.req.param("id"));
+  const limit = Math.min(Number(c.req.query("limit") ?? 50) || 50, 100);
+  const cursor = decodeCursor(c.req.query("cursor"));
+  const beforeSeq = cursor?.seq ?? Number.MAX_SAFE_INTEGER;
+  const rows = await c.env.DB.prepare(`${MESSAGE_SELECT} WHERE m.conversation_id = ? AND m.seq < ? ORDER BY m.seq DESC LIMIT ?`)
+    .bind(conversation.id, beforeSeq, limit + 1)
+    .all<any>();
+  const items = [];
+  for (const row of rows.results.slice(0, limit)) items.push(await serializeMessage(c, c.env, row));
+  const hasMore = rows.results.length > limit;
+  return c.json({ items, next_cursor: hasMore ? encodeCursor({ seq: items[items.length - 1]?.seq }) : null });
+});
+
+chat.get("/conversations/:id/search", requireAuth, async (c) => {
+  const { conversation } = await requireMember(c, c.req.param("id"));
+  const q = (c.req.query("q") ?? "").trim();
+  if (q.length < 2) return c.json({ items: [], next_cursor: null });
+  const rows = await c.env.DB.prepare(
+    `SELECT m.*, u.display_name, u.avatar_media_id, md.kind AS media_kind, md.mime_type AS media_mime
+       FROM messages_fts f
+       JOIN messages m ON m.rowid = f.rowid
+       JOIN users u ON u.id = m.sender_id
+       LEFT JOIN media md ON md.id = m.media_id
+      WHERE f.body MATCH ? AND m.conversation_id = ? AND m.deleted_at IS NULL
+      ORDER BY m.seq DESC LIMIT 50`,
+  )
+    .bind(q, conversation.id)
+    .all<any>();
+  const items = [];
+  for (const row of rows.results) items.push(await serializeMessage(c, c.env, row));
+  return c.json({ items, next_cursor: null });
+});
+
+chat.post("/conversations/:id/messages", requireAuth, async (c) => {
+  const { user } = auth(c);
+  const { conversation } = await requireMember(c, c.req.param("id"));
+  await enforceRateLimit(c.env, "message-send", user.id, 60, 60);
+  await enforceRateLimit(c.env, "message-send-conv", `${user.id}:${conversation.id}`, 20, 60);
+
+  const body = await parseJson(
+    c,
+    z.object({
+      client_id: z.string().min(8).max(64),
+      type: z.enum([
+        "text",
+        "image",
+        "voice",
+        "sticker",
+        "gift",
+        "card",
+        "achievement",
+        "quran_position",
+        "khatma_share",
+      ]),
+      body: z.string().max(4000).optional(),
+      media_id: z.string().max(40).optional(),
+      metadata: z.record(z.any()).optional(),
+      reply_to_message_id: z.string().max(40).optional(),
+    }),
+  );
+
+  if (conversation.type === "direct") {
+    const peer = await c.env.DB.prepare(`SELECT user_id FROM conversation_members WHERE conversation_id = ? AND user_id != ?`)
+      .bind(conversation.id, user.id)
+      .first<{ user_id: string }>();
+    if (!peer) throw errors.notFound();
+    if (await isBlockedEitherWay(c.env, user.id, peer.user_id)) throw errors.forbidden("Not available.");
+    if (!(await areFriends(c.env, user.id, peer.user_id))) {
+      throw errors.forbidden("You can only message accepted friends.");
+    }
+  }
+  if (body.type === "text" && !body.body) throw errors.validation({ body: "Text messages need a body." });
+  if (["image", "voice", "sticker"].includes(body.type) && !body.media_id) {
+    throw errors.validation({ media_id: "This message type needs media_id." });
+  }
+  if (body.media_id) {
+    const media = await c.env.DB.prepare(`SELECT id, owner_id FROM media WHERE id = ?`)
+      .bind(body.media_id)
+      .first<{ id: string; owner_id: string }>();
+    if (!media || media.owner_id !== user.id) throw errors.validation({ media_id: "Unknown media." });
+  }
+
+  // Idempotency: the same client_id from the same sender returns the first stored message.
+  const existing = await c.env.DB.prepare(`${MESSAGE_SELECT} WHERE m.conversation_id = ? AND m.sender_id = ? AND m.client_id = ?`)
+    .bind(conversation.id, user.id, body.client_id)
+    .first<any>();
+  if (existing) return c.json(await serializeMessage(c, c.env, existing));
+
+  const id = newId();
+  const now = nowIso();
+  // seq is assigned by the database in one statement, so two senders can never take the same slot.
+  const insert = await c.env.DB.prepare(
+    `INSERT INTO messages (id, conversation_id, seq, sender_id, type, body, media_id, metadata,
+                           reply_to_message_id, client_id, created_at)
+     SELECT ?1, ?2, COALESCE(MAX(seq), 0) + 1, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10
+       FROM messages WHERE conversation_id = ?2`,
+  )
+    .bind(
+      id,
+      conversation.id,
+      user.id,
+      body.type,
+      body.body ?? null,
+      body.media_id ?? null,
+      JSON.stringify(body.metadata ?? {}),
+      body.reply_to_message_id ?? null,
+      body.client_id,
+      now,
+    )
+    .run();
+
+  const stored = await c.env.DB.prepare(`${MESSAGE_SELECT} WHERE m.id = ?`).bind(id).first<any>();
+  if (!stored) throw errors.internal();
+
+  await c.env.DB.prepare(`UPDATE conversations SET last_message_at = ? WHERE id = ?`).bind(now, conversation.id).run();
+
+  const message = await serializeMessage(c, c.env, stored);
+  const memberIds = await conversationMemberIds(c.env, conversation.id);
+  notify(c, c.env, memberIds, "message.new", message);
+  return c.json(message, 201);
+});
+
+chat.post("/conversations/:id/read", requireAuth, async (c) => {
+  const { user, conversation } = await requireMember(c, c.req.param("id"));
+  const body = await parseJson(c, z.object({ up_to_seq: z.number().int().min(0) }));
+  await c.env.DB.prepare(
+    `UPDATE conversation_members SET last_read_seq = MAX(last_read_seq, ?) WHERE conversation_id = ? AND user_id = ?`,
+  )
+    .bind(body.up_to_seq, conversation.id, user.id)
+    .run();
+  const memberIds = await conversationMemberIds(c.env, conversation.id);
+  const others = memberIds.filter((id) => id !== user.id);
+  const settings = await c.env.DB.prepare(`SELECT read_receipts FROM user_settings WHERE user_id = ?`)
+    .bind(user.id)
+    .first<{ read_receipts: number }>();
+  if (settings?.read_receipts !== 0) {
+    notify(c, c.env, others, "message.read", {
+      conversation_id: conversation.id,
+      user_id: user.id,
+      up_to_seq: body.up_to_seq,
+    });
+  }
+  return c.body(null, 204);
+});
+
+chat.post("/conversations/:id/delivered", requireAuth, async (c) => {
+  const { user, conversation } = await requireMember(c, c.req.param("id"));
+  const body = await parseJson(c, z.object({ message_ids: z.array(z.string().max(40)).max(200) }));
+  const now = nowIso();
+  for (const messageId of body.message_ids) {
+    await c.env.DB.prepare(`INSERT OR IGNORE INTO message_receipts (message_id, user_id, state, at) VALUES (?, ?, 'delivered', ?)`)
+      .bind(messageId, user.id, now)
+      .run();
+  }
+  return c.body(null, 204);
+});
+
+chat.post("/conversations/:id/typing", requireAuth, async (c) => {
+  const { user, conversation } = await requireMember(c, c.req.param("id"));
+  await enforceRateLimit(c.env, "typing", `${user.id}:${conversation.id}`, 20, 60);
+  const body = await parseJson(c, z.object({ state: z.enum(["start", "stop"]) }));
+  const memberIds = (await conversationMemberIds(c.env, conversation.id)).filter((id) => id !== user.id);
+  notify(c, c.env, memberIds, "typing", { conversation_id: conversation.id, user_id: user.id, state: body.state });
+  return c.body(null, 204);
+});
+
+chat.delete("/messages/:messageId", requireAuth, async (c) => {
+  const { user } = auth(c);
+  const message = await c.env.DB.prepare(`SELECT * FROM messages WHERE id = ?`)
+    .bind(c.req.param("messageId"))
+    .first<any>();
+  if (!message) throw errors.notFound();
+  if (message.sender_id !== user.id) throw errors.forbidden("You can only delete your own messages.");
+  const member = await conversationMember(c.env, message.conversation_id, user.id);
+  if (!member) throw errors.notFound();
+  if (Date.now() - new Date(message.created_at).getTime() > 24 * 3600 * 1000) {
+    throw errors.forbidden("Messages can only be deleted within 24 hours.");
+  }
+  await c.env.DB.prepare(`UPDATE messages SET body = NULL, metadata = '{}', deleted_at = ? WHERE id = ?`)
+    .bind(nowIso(), message.id)
+    .run();
+  const memberIds = await conversationMemberIds(c.env, message.conversation_id);
+  notify(c, c.env, memberIds, "message.deleted", {
+    conversation_id: message.conversation_id,
+    message_id: message.id,
+  });
+  return c.body(null, 204);
+});
+
+export default chat;
+export { conversationView };

@@ -1,0 +1,129 @@
+import { Hono } from "hono";
+import { z } from "zod";
+import type { App } from "../types";
+import { auth, requireAuth } from "../lib/auth";
+import { ApiError, errors, nowIso, parseJson } from "../lib/http";
+import { newId } from "../lib/ids";
+import { enforceRateLimit } from "../lib/ratelimit";
+
+const assistant = new Hono<App>();
+
+const SYSTEM_PROMPT = `أنت مساعد تطبيق «رمضان بلس». قواعدك غير القابلة للتجاوز:
+1. أجب بالعربية الفصحى المبسطة، بإيجاز ووضوح.
+2. لا تصدر فتوى، ولا تحكم حكمًا شرعيًا على مسألة شخصية. اشرح ما هو معروف عند أهل العلم، وانسب الأقوال لأصحابها بوصف عام، وقل بوضوح إن المسألة تحتاج سؤال عالم متخصص.
+3. لا تنسب حديثًا إلى النبي ﷺ إلا إذا كنت متأكدًا من نصه وتخريجه، وإلا قل إنك لا تستطيع تأكيد التخريج ولا تذكره كنص.
+4. لا تخترع أرقامًا أو نصوصًا قرآنية. إن لم تكن متأكدًا من الآية فقل ذلك.
+5. إن سُئلت عن حالة صحية أو نفسية خطيرة، وجّه إلى طبيب أو مختص، ولا تعطِ تشخيصًا.
+6. لا تطلب من المستخدم أي بيانات شخصية، ولا تعطه وعودًا دينية مؤكدة عن قبول العمل.
+7. إن كان السؤال خارج نطاق رمضان والعبادة، أجب بإيجاز وقل إن تخصصك رمضان.
+8. لا تكتب عبارات ثقة زائفة. عند الشك قل: «الله أعلم، وهذه المسألة تحتاج سؤال عالم».`;
+
+interface AskResult {
+  answer: string;
+  sources: { title: string; url: string }[];
+  confidence: "high" | "limited";
+  disclaimer_ar: string;
+}
+
+async function callModel(env: any, question: string): Promise<AskResult> {
+  const baseUrl = env.GROQ_BASE_URL ?? "https://api.groq.com/openai/v1";
+  if (!env.GROQ_API_KEY) throw new ApiError("assistant_unavailable", 503, "Assistant is not configured.");
+  const res = await fetch(`${baseUrl}/chat/completions`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${env.GROQ_API_KEY}`,
+    },
+    body: JSON.stringify({
+      model: env.ASSISTANT_MODEL ?? "llama-3.3-70b-versatile",
+      temperature: 0.3,
+      max_tokens: 700,
+      messages: [
+        { role: "system", content: SYSTEM_PROMPT },
+        { role: "user", content: question },
+      ],
+    }),
+  });
+  if (!res.ok) throw new ApiError("assistant_unavailable", 503, "Assistant provider failed.");
+  const body = (await res.json()) as any;
+  const answer = body?.choices?.[0]?.message?.content?.trim();
+  if (!answer) throw new ApiError("assistant_unavailable", 503, "Assistant returned nothing.");
+  const limited = /عالم|لا أستطيع|الله أعلم|لست متأكد/.test(answer);
+  return {
+    answer,
+    sources: [],
+    confidence: limited ? "limited" : "high",
+    disclaimer_ar: "هذه إجابة إرشادية وليست فتوى. المسائل الشخصية تحتاج سؤال عالم متخصص.",
+  };
+}
+
+assistant.post("/assistant/ask", requireAuth, async (c) => {
+  const { user } = auth(c);
+  const dailyLimit = Number(c.env.ASSISTANT_DAILY_LIMIT ?? 30);
+  await enforceRateLimit(c.env, "assistant-daily", user.id, dailyLimit, 86400);
+  await enforceRateLimit(c.env, "assistant-minute", user.id, 6, 60);
+  const body = await parseJson(
+    c,
+    z.object({
+      question: z.string().min(2).max(1000),
+      locale: z.string().max(10).optional(),
+      context: z.record(z.any()).optional(),
+    }),
+  );
+  const result = await callModel(c.env, body.question);
+  const requestId = newId();
+  await c.env.DB.prepare(
+    `INSERT INTO assistant_messages (id, user_id, question, answer, sources, confidence, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  )
+    .bind(requestId, user.id, body.question, result.answer, JSON.stringify(result.sources), result.confidence, nowIso())
+    .run();
+  return c.json({ ...result, request_id: requestId });
+});
+
+assistant.post("/assistant/ask/stream", requireAuth, async (c) => {
+  const { user } = auth(c);
+  const dailyLimit = Number(c.env.ASSISTANT_DAILY_LIMIT ?? 30);
+  await enforceRateLimit(c.env, "assistant-daily", user.id, dailyLimit, 86400);
+  const body = await parseJson(c, z.object({ question: z.string().min(2).max(1000) }));
+  const result = await callModel(c.env, body.question);
+
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream({
+    start(controller) {
+      const words = result.answer.split(/(\s+)/);
+      for (const word of words) {
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ delta: word })}\n\n`));
+      }
+      controller.enqueue(
+        encoder.encode(
+          `data: ${JSON.stringify({ done: true, sources: result.sources, confidence: result.confidence, disclaimer_ar: result.disclaimer_ar })}\n\n`,
+        ),
+      );
+      controller.close();
+    },
+  });
+  return new Response(stream, {
+    headers: {
+      "content-type": "text/event-stream",
+      "cache-control": "no-cache",
+      connection: "keep-alive",
+    },
+  });
+});
+
+assistant.get("/assistant/history", requireAuth, async (c) => {
+  const { user } = auth(c);
+  const rows = await c.env.DB.prepare(
+    `SELECT id, question, answer, sources, confidence, created_at FROM assistant_messages
+      WHERE user_id = ? ORDER BY created_at DESC LIMIT 50`,
+  )
+    .bind(user.id)
+    .all<any>();
+  return c.json({
+    items: rows.results.map((r: any) => ({ ...r, sources: JSON.parse(r.sources ?? "[]") })),
+    next_cursor: null,
+  });
+});
+
+export default assistant;
