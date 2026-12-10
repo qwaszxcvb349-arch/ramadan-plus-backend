@@ -7,6 +7,13 @@ Quran progress, notifications, and the assistant endpoint.
 This repo is separate from the Android app repo on purpose: the app's CI runs on every push to
 `ramadan-plus`, and a backend push landing there could cancel an app build.
 
+## Checks
+
+`./scripts/ci.sh` runs what CI must prove: install from the lockfile, typecheck
+(`tsc --noEmit`), then the suite (`vitest run`, real workerd + real D1, no mocks).
+The same three steps belong in a CI workflow; they live in `scripts/ci.sh` because
+the workflow file could not be pushed with the credential available at the time.
+
 ## Deployed
 
 - Base URL: https://ramadan-plus-backend.hmoo-al-king.workers.dev/v1
