@@ -8,11 +8,13 @@ compatibility_flags = ["nodejs_compat"]
 [[d1_databases]]
 binding = "DB"
 database_name = "ramadan-plus"
-database_id = "PLACEHOLDER"
+database_id = "ceb5402e-9dcf-47fb-be03-1c05d14b50ba"
 
-[[r2_buckets]]
-binding = "MEDIA"
-bucket_name = "ramadan-plus-media"
+# R2 needs a payment method on the account, which this project does not allow.
+# Media is stored in KV instead; the R2 code path stays in src/lib/storage.ts for later.
+[[kv_namespaces]]
+binding = "MEDIA_KV"
+id = "c5e703c77f074a9f9d4555e6c8f09a21"
 
 [[durable_objects.bindings]]
 name = "INBOX"

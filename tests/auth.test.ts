@@ -15,7 +15,7 @@ async function makeGoogleToken(
   claims: Record<string, unknown>,
   options: { kid?: string; signWith?: CryptoKey } = {},
 ) {
-  const pair = await crypto.subtle.generateKey(
+  const pair = (await crypto.subtle.generateKey(
     {
       name: "RSASSA-PKCS1-v1_5",
       modulusLength: 2048,
@@ -24,7 +24,7 @@ async function makeGoogleToken(
     },
     true,
     ["sign", "verify"],
-  );
+  )) as CryptoKeyPair;
   const publicJwk = await crypto.subtle.exportKey("jwk", pair.publicKey);
   const header = { alg: "RS256", kid: options.kid ?? "test-kid", typ: "JWT" };
   const headerB64 = base64url(enc.encode(JSON.stringify(header)));

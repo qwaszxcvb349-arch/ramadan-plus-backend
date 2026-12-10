@@ -1,6 +1,7 @@
 export interface Env {
   DB: D1Database;
-  MEDIA: R2Bucket;
+  MEDIA?: R2Bucket;
+  MEDIA_KV: KVNamespace;
   INBOX: DurableObjectNamespace;
   ENVIRONMENT: string;
   JWT_SECRET: string;

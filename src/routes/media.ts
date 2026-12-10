@@ -6,6 +6,7 @@ import { newId } from "../lib/ids";
 import { notify } from "../lib/notify";
 import { enforceRateLimit } from "../lib/ratelimit";
 import { conversationMember, conversationMemberIds } from "../lib/social";
+import { getMedia, putMedia } from "../lib/storage";
 
 const mediaRoutes = new Hono<App>();
 
@@ -61,7 +62,7 @@ mediaRoutes.post("/media", requireAuth, async (c) => {
 
   const id = newId();
   const key = `media/${user.id}/${id}`;
-  await c.env.MEDIA.put(key, bytes, { httpMetadata: { contentType: mime } });
+  await putMedia(c.env, key, bytes, mime);
   const now = new Date().toISOString();
   await c.env.DB.prepare(
     `INSERT INTO media (id, owner_id, kind, mime_type, byte_size, r2_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -111,16 +112,9 @@ mediaRoutes.get("/media/:mediaId", requireAuth, async (c) => {
   }
   if (!allowed) throw errors.notFound();
 
-  const object = await c.env.MEDIA.get(row.r2_key);
+  const object = await getMedia(c.env, row.r2_key, row.mime_type);
   if (!object) throw errors.notFound();
-  return new Response(object.body, {
-    headers: {
-      "content-type": row.mime_type,
-      "content-length": String(row.byte_size),
-      "cache-control": "private, max-age=3600",
-      "x-content-type-options": "nosniff",
-    },
-  });
+  return object;
 });
 
 export default mediaRoutes;
