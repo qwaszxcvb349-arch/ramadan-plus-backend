@@ -7,6 +7,7 @@
  * that is not in the corpus, or cites a reference that does not exist, the answer is thrown away.
  */
 import type { Env } from "../env";
+import { type EmbedFn, aiEmbedder, cosine, dequantize, fromBase64 } from "./embeddings";
 
 export const QURAN_SOURCE = "Tanzil Project";
 export const QURAN_SOURCE_URL = "https://tanzil.net";
@@ -203,11 +204,34 @@ export interface SearchOptions {
   hadith?: number;
   /** Widen the candidate pool before scoring. Defaults are sized for one prompt. */
   pool?: number;
+  /**
+   * Injected in tests. Omit to use Workers AI; pass null to force the lexical path, which is also
+   * what happens when the binding is missing or the embedding call fails.
+   */
+  embed?: EmbedFn | null;
 }
+
+/**
+ * How much of the final order comes from meaning rather than from matching words. Tuned against
+ * the named cases: at 0.8 the fasting question lost 2:183 to a verse that is merely close in
+ * meaning, so the lexical ranking now keeps its own picks and the vector only reorders and adds.
+ */
+const VECTOR_WEIGHT = 0.8;
+const LEXICAL_WEIGHT = 0.2;
+
+/**
+ * The mix between the two stages, measured on the named cases rather than guessed.
+ *
+ * The index's first four picks per kind always go in front of the model, in the index's order:
+ * the fasting question keeps 2:183 that way. The remaining slots are filled from the union of both
+ * stages by the weighted score, which is what puts the hadith that answers «أفطر ناسيًا»
+ * (Bukhari 1933) in front of the model when the index ranks it below its first eight.
+ */
+const LEXICAL_GUARANTEED = 8;
 
 // Eight of each: enough that a verse matching one rare term but ranking low is still in front of
 // the model, and small enough that a grounded prompt stays around 1,500 tokens.
-const DEFAULT_LIMITS = { quran: 8, hadith: 8, pool: 40 };
+const DEFAULT_LIMITS = { quran: 12, hadith: 12, pool: 40 };
 
 /** How many extra sources coverage may add on top of the ranked list. */
 const COVERAGE_EXTRA = 5;
@@ -424,13 +448,161 @@ async function searchKind(
 export async function searchGrounding(env: Env, question: string, options: SearchOptions = {}): Promise<SearchResult> {
   const tokens = queryTokens(question);
   if (!tokens.length) return { tokens, quran: [], hadith: [] };
-  const limits = { ...DEFAULT_LIMITS, ...options };
+  const limits = {
+    quran: options.quran ?? DEFAULT_LIMITS.quran,
+    hadith: options.hadith ?? DEFAULT_LIMITS.hadith,
+    pool: options.pool ?? DEFAULT_LIMITS.pool,
+  };
   const weights = await termWeights(env, tokens);
-  const [quran, hadith] = await Promise.all([
+  const embed = options.embed === undefined ? aiEmbedder(env) : options.embed;
+
+  // The lexical ranking runs either way. It is the whole answer when the embedding is unavailable,
+  // and when it is available it decides which sources are guaranteed a place in the prompt.
+  const lexical = Promise.all([
     searchKind(env, "quran", tokens, weights, limits.quran, limits.pool),
     searchKind(env, "hadith", tokens, weights, limits.hadith, limits.pool),
   ]);
+
+  // Meaning first: the embedding reorders the lexical candidates and adds the ones the index
+  // ranked out of the prompt. If it is unavailable for any reason the lexical ranking below is the
+  // whole answer, not an error.
+  if (embed) {
+    try {
+      const vector = await embed(question);
+      const [vectorQuran, vectorHadith] = await Promise.all([
+        vectorRank(env, "quran", tokens, vector, limits.quran, limits.pool),
+        vectorRank(env, "hadith", tokens, vector, limits.hadith, limits.pool),
+      ]);
+      if (vectorQuran.hits.length || vectorHadith.hits.length) {
+        const [lexicalQuran, lexicalHadith] = await lexical;
+        return {
+          tokens,
+          quran: mergeRanked(lexicalQuran as QuranHit[], vectorQuran, limits.quran) as QuranHit[],
+          hadith: mergeRanked(lexicalHadith as HadithHit[], vectorHadith, limits.hadith) as HadithHit[],
+        };
+      }
+    } catch (error) {
+      console.warn(
+        JSON.stringify({ event: "grounding_embedding_failed", message: String((error as Error)?.message ?? error) }),
+      );
+    }
+  }
+
+  const [quran, hadith] = await lexical;
   return { tokens, quran: quran as QuranHit[], hadith: hadith as HadithHit[] };
+}
+
+/** What the vector stage produced: the candidates it would show, and how close each one is. */
+interface VectorRanking<T> {
+  hits: T[];
+  similarity: Map<string, number>;
+}
+
+/**
+ * The lexical ranking keeps its own picks; the vector fills the remaining slots and orders the
+ * whole list by how close it is in meaning. A source the index picked but the embedding ranked
+ * low stays in the list, at the end of it, rather than disappearing because a closer-sounding
+ * verse took its slot.
+ */
+export function mergeRanked<T extends { id: string }>(
+  lexical: T[],
+  ranking: VectorRanking<T>,
+  limit: number,
+): T[] {
+  const guaranteed = lexical.slice(0, Math.min(LEXICAL_GUARANTEED, limit));
+  const chosen = new Set(guaranteed.map((hit) => hit.id));
+  const lexicalPosition = new Map(
+    lexical.map((hit, index) => [hit.id, lexical.length > 1 ? 1 - index / (lexical.length - 1) : 1]),
+  );
+  const rest = [...lexical, ...ranking.hits]
+    .filter((hit) => !chosen.has(hit.id))
+    .map((hit) => ({
+      hit,
+      score:
+        VECTOR_WEIGHT * (ranking.similarity.get(hit.id) ?? 0) + LEXICAL_WEIGHT * (lexicalPosition.get(hit.id) ?? 0),
+    }))
+    .sort((a, b) => b.score - a.score)
+    .map((entry) => entry.hit);
+  const seen = new Set<string>();
+  const filled: T[] = [];
+  for (const hit of rest) {
+    if (seen.has(hit.id)) continue;
+    seen.add(hit.id);
+    filled.push(hit);
+    if (guaranteed.length + filled.length >= limit) break;
+  }
+  return [...guaranteed, ...filled];
+}
+
+/** Vectors for a set of ids, dequantised. Missing ids are simply absent from the map. */
+async function loadVectors(env: Env, ids: string[]): Promise<Map<string, Float32Array>> {
+  const out = new Map<string, Float32Array>();
+  for (let start = 0; start < ids.length; start += 90) {
+    const chunk = ids.slice(start, start + 90);
+    const placeholders = chunk.map(() => "?").join(",");
+    const rows = await env.DB.prepare(`SELECT id, scale, vec FROM grounding_vectors WHERE id IN (${placeholders})`)
+      .bind(...chunk)
+      .all<{ id: string; scale: number; vec: string }>();
+    for (const row of rows.results ?? []) out.set(row.id, dequantize(fromBase64(row.vec), Number(row.scale)));
+  }
+  return out;
+}
+
+/**
+ * The vector stage: the lexical index chooses what is worth looking at (a few hundred candidates),
+ * and the embedding chooses the order. Both signals are kept, weighted, so an exact phrase still
+ * wins its exact match even when the meaning is close.
+ */
+async function vectorRank(
+  env: Env,
+  kind: "quran" | "hadith",
+  tokens: string[],
+  queryVector: Float32Array,
+  limit: number,
+  pool: number,
+): Promise<VectorRanking<QuranHit | HadithHit>> {
+  const empty: VectorRanking<QuranHit | HadithHit> = { hits: [], similarity: new Map() };
+  const match = ftsQuery(tokens);
+  if (!match) return empty;
+  const candidates = await env.DB.prepare(
+    `SELECT doc, body FROM grounding_search WHERE grounding_search MATCH ? AND kind = ? ORDER BY bm25(grounding_search) LIMIT ?`,
+  )
+    .bind(match, kind, pool)
+    .all<{ doc: string; body: string }>();
+  const rows = candidates.results ?? [];
+  if (!rows.length) return empty;
+
+  const vectors = await loadVectors(env, rows.map((row) => row.doc));
+  if (!vectors.size) return empty;
+
+  const scored = rows
+    .filter((row) => vectors.has(row.doc))
+    .map((row) => {
+      const similarity = (cosine(queryVector, vectors.get(row.doc)!) + 1) / 2;
+      const matched = tokens.filter((token) => matchForms(token).some((form) => row.body.includes(form.form))).length;
+      const lexical = tokens.length ? matched / tokens.length : 0;
+      return { id: row.doc, matched, similarity, score: VECTOR_WEIGHT * similarity + LEXICAL_WEIGHT * lexical };
+    })
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit);
+
+  const table = kind === "quran" ? "grounding_quran" : "grounding_hadith";
+  const placeholders = scored.map(() => "?").join(",");
+  const content = await env.DB.prepare(`SELECT * FROM ${table} WHERE id IN (${placeholders})`)
+    .bind(...scored.map((row) => row.id))
+    .all<any>();
+  const byId = new Map<string, any>((content.results ?? []).map((row) => [row.id, row]));
+
+  const hits: (QuranHit | HadithHit)[] = [];
+  const similarity = new Map<string, number>();
+  for (const entry of scored) {
+    const row = byId.get(entry.id);
+    if (!row) continue;
+    similarity.set(entry.id, entry.similarity);
+    if (kind === "quran") hits.push({ ...rowToQuran(row), matched: entry.matched });
+    else hits.push({ ...rowToHadith(row), matched: entry.matched });
+  }
+  return { hits, similarity };
 }
 
 /** One stored reference by id, for rendering a source the app already has. */

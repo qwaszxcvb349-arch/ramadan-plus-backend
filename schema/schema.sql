@@ -532,3 +532,15 @@ CREATE VIRTUAL TABLE IF NOT EXISTS grounding_search USING fts5(
   body,
   tokenize = 'unicode61 remove_diacritics 2'
 );
+
+-- Embeddings of every stored verse and hadith, from Workers AI bge-m3.
+-- Written once by scripts/embed-corpus.mjs; int8 with a per-vector scale.
+CREATE TABLE IF NOT EXISTS grounding_vectors (
+  id    TEXT PRIMARY KEY,
+  kind  TEXT NOT NULL,
+  model TEXT NOT NULL,
+  dims  INTEGER NOT NULL,
+  scale REAL NOT NULL,
+  vec   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_grounding_vectors_kind ON grounding_vectors(kind);

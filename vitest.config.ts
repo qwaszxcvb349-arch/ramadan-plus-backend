@@ -10,7 +10,7 @@ export default defineWorkersConfig({
         singleWorker: true,
         // Durable Object sockets outlive a test; storage isolation cannot snapshot them.
         isolatedStorage: false,
-        wrangler: { configPath: "./wrangler.toml" },
+        wrangler: { configPath: "./wrangler.test.toml" },
         miniflare: {
           compatibilityDate: "2024-12-05",
           compatibilityFlags: ["nodejs_compat"],

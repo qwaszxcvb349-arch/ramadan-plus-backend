@@ -5,6 +5,11 @@ compatibility_flags = ["nodejs_compat"]
 
 # Free plan only. No paid features, no card on the account.
 
+# Workers AI, used only for embeddings (bge-m3). Free plan: 10,000 Neurons per day, and the
+# call fails rather than billing when that runs out, so nothing here can cost money.
+[ai]
+binding = "AI"
+
 [[d1_databases]]
 binding = "DB"
 database_name = "ramadan-plus"

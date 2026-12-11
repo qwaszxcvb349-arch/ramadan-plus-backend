@@ -1,0 +1,50 @@
+name = "ramadan-plus-backend"
+main = "src/index.ts"
+compatibility_date = "2024-12-05"
+compatibility_flags = ["nodejs_compat"]
+
+# Free plan only. No paid features, no card on the account.
+
+# Generated from wrangler.toml with the [ai] block removed. The test runtime cannot resolve the
+# external AI worker, and the code already degrades to lexical search without the binding.
+# tests/config.test.ts fails if this file and wrangler.toml ever disagree about anything else.
+[[d1_databases]]
+binding = "DB"
+database_name = "ramadan-plus"
+database_id = "ceb5402e-9dcf-47fb-be03-1c05d14b50ba"
+
+# R2 needs a payment method on the account, which this project does not allow.
+# Media is stored in KV instead; the R2 code path stays in src/lib/storage.ts for later.
+[[kv_namespaces]]
+binding = "MEDIA_KV"
+id = "c5e703c77f074a9f9d4555e6c8f09a21"
+
+[[durable_objects.bindings]]
+name = "INBOX"
+class_name = "Inbox"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Inbox"]
+
+[vars]
+ENVIRONMENT = "production"
+ACCESS_TOKEN_TTL_SECONDS = "1800"
+REFRESH_TOKEN_TTL_SECONDS = "5184000"
+PBKDF2_ITERATIONS = "100000"
+ASSISTANT_DAILY_LIMIT = "30"
+# A model the shared Groq key actually has access to. llama-3.3-70b-versatile is not on it.
+ASSISTANT_MODEL = "qwen/qwen3.8-27b"
+# One budget for the whole service, because the model key is shared with ARTEMIS.
+ASSISTANT_GLOBAL_DAILY_LIMIT = "200"
+MEDIA_MAX_IMAGE_BYTES = "8388608"
+MEDIA_MAX_VOICE_BYTES = "5242880"
+MEDIA_MAX_STICKER_BYTES = "1048576"
+# GOOGLE_CLIENT_ID, JWT_SECRET and GROQ_API_KEY are Worker secrets:
+#   wrangler secret put GOOGLE_CLIENT_ID
+#   wrangler secret put JWT_SECRET
+#   wrangler secret put GROQ_API_KEY
+# Never put them in this file or in the repo.
+
+[observability]
+enabled = true

@@ -1,5 +1,7 @@
 export interface Env {
   DB: D1Database;
+  /** Workers AI. Only embeddings are used, and the code degrades to lexical search without it. */
+  AI?: Ai;
   MEDIA?: R2Bucket;
   MEDIA_KV: KVNamespace;
   INBOX: DurableObjectNamespace;

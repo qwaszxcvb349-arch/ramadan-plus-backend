@@ -257,7 +257,18 @@ export function parseModelJson(raw: string): unknown {
 export async function answerQuestion(env: any, question: string, history: Turn[]): Promise<AnswerPayload> {
   const found = await searchGrounding(env, question);
   const candidates: GroundingSource[] = [...found.quran, ...found.hadith];
-  if (!candidates.length) return decline("no_source");
+  const shown = candidates.map((source) => source.id);
+  // The log line that makes a decline diagnosable from the outside: what retrieval offered, and
+  // what the model did with it. Without it, "the corpus does not cover this" and "our search
+  // cannot find it" look identical.
+  const log = (status: string, reason: string | null) =>
+    console.log(
+      JSON.stringify({ event: "assistant_retrieval", question: question.slice(0, 200), shown, status, decline_reason: reason }),
+    );
+  if (!candidates.length) {
+    log("declined", "no_source");
+    return decline("no_source");
+  }
 
   const raw = await callModel(env, question, history, candidates);
   const outcome = await verifyGroundedAnswer(env, raw, { candidates: candidates.map((c) => c.id) });
@@ -265,13 +276,18 @@ export async function answerQuestion(env: any, question: string, history: Turn[]
     console.warn(
       JSON.stringify({ event: "assistant_answer_refused", reason: outcome.reason, detail: outcome.detail ?? null }),
     );
+    log("declined", "unverified");
     return decline("unverified");
   }
   // The model had candidates and said none of them answer the question. That is a decline, but a
   // different one from "retrieval found nothing", and the difference is worth keeping in the log.
-  if (!outcome.sources.length) return decline("insufficient");
+  if (!outcome.sources.length) {
+    log("declined", "insufficient");
+    return decline("insufficient");
+  }
 
   const limited = /عالم|لا أستطيع|الله أعلم|لست متأكد/.test(outcome.answer);
+  log("grounded", null);
   return {
     status: "grounded",
     answer: outcome.answer,
