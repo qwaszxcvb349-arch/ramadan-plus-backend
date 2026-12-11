@@ -28,11 +28,40 @@ export const errors = {
   unavailable: (code: string, message: string) => new ApiError(code, 503, message),
 };
 
+/**
+ * The database refusing a write because the free plan's daily allowance is spent is not a bug in
+ * the request and not something a client can fix by retrying immediately. It gets its own code and
+ * a time to come back, so the app can say "try again later" instead of showing a crash, and so the
+ * difference between this and a validation error is visible in the response rather than in the log.
+ */
+const D1_LIMIT = /exceeded D1'?s free tier|daily row (write|read) limit|database .* (size|limit)/i;
+
+export function storageExhausted(message: string): { error: Record<string, unknown>; status: number } | null {
+  if (!D1_LIMIT.test(message)) return null;
+  const now = Date.now();
+  const nextMidnightUtc = Math.ceil(now / 86_400_000) * 86_400_000;
+  return {
+    status: 503,
+    error: {
+      code: "storage_exhausted",
+      message: "السيرفر مش قادر يسجّل دلوقتي. المشكلة مؤقتة وبترجع لوحدها، جرّب تاني بعد شوية.",
+      retry_at: new Date(nextMidnightUtc).toISOString(),
+      retryable: true,
+    },
+  };
+}
+
 export function errorResponse(c: Context, err: unknown) {
   if (err instanceof ApiError) {
     return c.json({ error: { code: err.code, message: err.message, ...err.extra } }, err.status as 400);
   }
-  console.error("unhandled", err instanceof Error ? err.message : "unknown");
+  const message = err instanceof Error ? err.message : "unknown";
+  const exhausted = storageExhausted(message);
+  if (exhausted) {
+    console.error("d1_limit", message);
+    return c.json({ error: exhausted.error }, exhausted.status as 503);
+  }
+  console.error("unhandled", message);
   return c.json({ error: { code: "internal", message: "Unexpected server error." } }, 500);
 }
 

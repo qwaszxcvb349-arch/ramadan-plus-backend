@@ -123,6 +123,40 @@ describe("Google Sign-In verification", () => {
   });
 });
 
+describe("guest accounts", () => {
+  it("signs an install in once, and a second call makes a different account", async () => {
+    // The app calls this once per install and never retries, so what a second call does is part of
+    // the contract: it creates another account, and the first one is left behind. Measured here so
+    // a future change to it cannot pass unnoticed.
+    const ip = freshIp();
+    const device = { device_id: `guest-${Date.now()}`, device_name: "pixel", platform: "android" };
+    const first = await api("/auth/anonymous", { ip, body: device });
+    expect(first.status).toBe(201);
+    expect(first.body.tokens?.access_token).toBeTruthy();
+    expect(first.body.user?.id).toBeTruthy();
+    expect(first.body.user.account_type).toBe("anonymous");
+
+    const second = await api("/auth/anonymous", { ip, body: device });
+    expect(second.status).toBe(201);
+    expect(second.body.tokens?.access_token).toBeTruthy();
+    expect(second.body.user.id).not.toBe(first.body.user.id);
+  });
+
+  it("answers a spent database allowance with a code a client can act on, not a bare 500", async () => {
+    const { storageExhausted } = await import("../src/lib/http");
+    const mapped = storageExhausted(
+      "D1_ERROR: Your account has exceeded D1's free tier daily row write limit. Upgrade to a paid plan or wait until tomorrow (midnight UTC) to continue.",
+    );
+    expect(mapped?.status).toBe(503);
+    expect(mapped?.error.code).toBe("storage_exhausted");
+    expect(Object.keys(mapped ?? {})).toEqual(["status", "error"]);
+    expect(mapped?.error.retryable).toBe(true);
+    expect(String(mapped?.error.retry_at)).toMatch(/T00:00:00\.000Z$/);
+    // Anything else keeps the plain internal error, so a real bug is never disguised as capacity.
+    expect(storageExhausted("TypeError: cannot read properties of undefined")).toBeNull();
+  });
+});
+
 describe("email accounts", () => {
   it("registers, logs in, and refuses a wrong password", async () => {
     const ip = freshIp();

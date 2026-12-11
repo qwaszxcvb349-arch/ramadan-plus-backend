@@ -39,6 +39,23 @@ function must(name, cond, detail) {
 const email = (who) => `contract-${tag}-${who}@example.com`;
 const password = "contract-password-1";
 
+// 0. the guest account: the first call every install makes, and the one where a silent regression
+// takes the whole app down because the app correctly refuses to retry it.
+const guestDevice = `contract-guest-${tag}`;
+const guestBody = { device_id: guestDevice, device_name: "contract", platform: "android" };
+const guest = await call("anonymous sign-in", "POST", "/auth/anonymous", { body: guestBody });
+must("anonymous sign-in returns tokens", Boolean(guest.tokens?.access_token && guest.user?.id), guest);
+const guestAgain = await call("anonymous sign-in again, same device id", "POST", "/auth/anonymous", { body: guestBody });
+must("second anonymous call returns tokens", Boolean(guestAgain.tokens?.access_token), guestAgain);
+// Measured, not assumed: the endpoint creates a new account every time, even for the same device.
+// That is why the app calls it once per install and treats a retry as a new account.
+must(
+  "second anonymous call makes a different account",
+  guestAgain.user?.id && guestAgain.user.id !== guest.user.id,
+  { first: guest.user?.id, second: guestAgain.user?.id },
+);
+console.log(`     guest accounts: ${guest.user.id} then ${guestAgain.user.id}`);
+
 // 1. two accounts
 const a = await call("register account A", "POST", "/auth/email/register", {
   body: { email: email("a"), password, display_name: "أحمد", device_id: `dev-a-${tag}` },
