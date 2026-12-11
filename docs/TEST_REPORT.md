@@ -59,3 +59,22 @@ Note: storage isolation is off in `vitest.config.ts` because a Durable Object so
   single SQL statement that assigns `seq`, but that has not been hammered.
 - Push notifications, media in production KV (write quota), and the assistant with a real
   provider key are untested.
+
+## The vector stage, deployed 2026-12-11 (version ae261825, commit 29770f0)
+
+- `npx vitest run` → 11 files, 90 tests, green.
+- One-time embedding pass: 8,076 vectors (6,236 ayat + 1,840 hadith), 1,903,847 input tokens,
+  2,045.85 Neurons, 223 requests, measured from Cloudflare's analytics for the account.
+- `POST /v1/assistant/ask` «ما حكم من أفطر ناسيًا في رمضان؟» → 200, `grounded`, one source
+  `h:4525` ("صحيح البخاري، حديث 1933"). It was 8th of the ten hadith shown.
+- `POST /v1/assistant/ask` «ما حكم صيام المريض في رمضان؟» → 200, `declined`
+  (`decline_reason: "unverified"`). Retrieval now shows `q:2:185` at position 2 and `q:2:183` at
+  position 5, which is what the vector stage had to fix; the refusal is the guard rejecting the
+  model's answer, which quoted 2:184's words («فمن كان منكم مريضا او علي سفر فعده من ايام اخر»)
+  under a different citation. Open, and Ahmed's decision: bring the prompt cap back to eight a
+  side, or let the guard re-attribute a verbatim quote to the offered source that contains it.
+- The `assistant_retrieval` log line carries the question, the ids shown, the status and the
+  decline reason on every path (read from `wrangler tail` for both questions above).
+- Degradation: two tests cover it. An embedder that throws returns the lexical result including
+  2:183; a corpus with no vectors at all returns the lexical result. The worker logs
+  `grounding_embedding_failed` and answers anyway.

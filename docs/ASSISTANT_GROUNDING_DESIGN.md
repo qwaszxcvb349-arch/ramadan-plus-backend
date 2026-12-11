@@ -277,6 +277,57 @@ with them.
   carries its grade to the screen. A hadith graded weak or left ungraded does not appear at all;
   the ingest drops it and prints how many it dropped (14 on the first run).
 
+## 9b. The vector stage (2026-12-11)
+
+The index matches words; a question asked in modern words can miss the verse that answers it. So
+the corpus is embedded once with Workers AI `@cf/baai/bge-m3` (1,024 dimensions), stored in D1 as
+int8 with a per-vector scale (1 KB a row), and used to reorder the lexical candidates.
+
+**Measured, not estimated.** The one-time pass over 8,076 documents (6,236 ayat + 1,840 hadith)
+cost 1,903,847 input tokens and **2,045.85 Neurons** in 223 requests, read from Cloudflare's own
+analytics for the account: about a fifth of the 10,000 Neurons a day the free plan allows. The
+first estimate was 750-970 Neurons, so the real number is 2.1x it. Two reasons: Arabic runs about
+1.24 tokens a character through this API, because a request pads every text to the longest one, and
+about five batches were embedded twice while the batching was tuned (bge-m3 caps a request at
+60,000 tokens and a single text at 8,192).
+
+**What a question costs.** Only the question is embedded; the generation runs on Groq and spends no
+Cloudflare neurons. A typical question is about 0.07 Neurons, the 1,000-character maximum is 1.08,
+so a thousand questions in an hour is about 65 Neurons, under 1% of a day. The rate limits (6 a
+minute and 30 a day per person, 200 a day across the service) are far below anything that would
+threaten the allowance.
+
+**The mix between the two stages.** Both stages alone were measured against the named cases and
+both failed:
+
+- Meaning only (0.8 cosine + 0.2 word coverage over the lexical pool): the fasting question lost
+  2:183 and gained 4:92, 66:1 and 8:49, verses that are close in meaning and wrong for the
+  question.
+- The index only, its first eight: «ما حكم من أفطر ناسيًا في رمضان؟» stopped grounding, because
+  the hadith that answers it (Bukhari 1933, `h:4525`) ranks below the index's first eight: the
+  question's words are generic and the hadith says «نسي».
+
+What runs now: the index's first eight picks per kind always go to the model in the index's order,
+and up to four more slots are filled from the union of both stages by 0.8 cosine + 0.2 word
+coverage, capped at twelve per kind. The index guarantees the verses a fiqh question is about; the
+vector adds the source whose wording the question does not share.
+
+**When the embedding is unavailable** (no binding, a failed call, a spent allowance) retrieval
+falls back to the lexical ranking unchanged and the assistant keeps answering. That is a test in
+`tests/embeddings.test.ts`, not a hope: one test throws from the embedder, another deletes every
+vector, and both expect the same lexical result.
+
+**What to re-measure when the corpus grows:** the one-pass Neuron cost (rerun
+`scripts/embed-corpus.mjs` and read `aiInferenceAdaptiveGroups` again), whether the vector table is
+still read in one D1 call per question at the new size, and the two named cases plus the decline
+case «كيف أتعلم البرمجة من الصفر؟» (which must keep declining). `scripts/retrieval-probe.mjs`
+prints the lexical and vector rankings side by side for any question, so a weight can be checked
+without deploying.
+
+**The query log.** Every answer logs `assistant_retrieval` with the question, the ids the model was
+shown, the status and the decline reason. A decline can then be read correctly later: retrieval
+missed it, or the model refused a correct set.
+
 ## 10. Open questions
 
 None blocking. If a specific tafsir is wanted later, pick the work and read its publisher's terms

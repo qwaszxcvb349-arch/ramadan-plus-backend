@@ -38,6 +38,27 @@ node scripts/ingest-corpus.mjs       # 6,236 ayat + 1,840 hadith, about 30 secon
 ```
 
 Re-running the ingest is safe: every row is keyed by its own id, and the search index is rebuilt.
+
+### The vectors (once, after the corpus)
+
+```bash
+export CLOUDFLARE_API_TOKEN=...      # needs Workers AI: Read, D1: Edit
+npx wrangler d1 execute ramadan-plus --remote --file schema/migrations/0006_grounding_vectors.sql
+node scripts/embed-corpus.mjs --skip-existing
+# measured on 2026-12-11: 8,076 vectors, 1,903,847 input tokens, 2,045.85 Neurons
+# (about a fifth of the 10,000/day free allowance). Re-check the count with:
+#   node scripts/retrieval-probe.mjs "ما حكم صيام المريض في رمضان؟"
+```
+
+`--skip-existing` makes the pass resumable: it embeds only the documents that have no vector yet,
+so a run cut short costs nothing to continue and nothing is paid for twice. The script batches by
+document count times the longest document in the batch, because bge-m3 pads every text to the
+longest one and caps a request at 60,000 tokens and a single text at 8,192 (about 9,500 Arabic
+characters, so a longer hadith is embedded in parts and the parts averaged).
+
+The worker needs the `[ai]` binding (`wrangler.toml`) for this. `wrangler.test.toml` is the same
+file without it, because the test runtime cannot resolve the external AI worker; `tests/config.test.ts`
+is the drift guard that keeps the two from diverging.
 To refresh the corpus itself, `node scripts/fetch-corpus.mjs` downloads both sources again, filters
 the hadith, and rewrites `corpus/SOURCES.md` with the counts it kept and dropped.
 
@@ -56,8 +77,11 @@ npx wrangler deploy
 - `GROQ_API_KEY` is set to the ARTEMIS key, on Ahmed's instruction («استخدم مفتاح ارتميس حاليا»).
   It is shared, and its real ceiling is per-model tokens per minute, so the two projects compete.
   A second free key is his decision.
-- The corpus is ingested, but `/v1/assistant/ask` does not use it yet: answers still come back
-  with `sources: []`. Wiring the answer path to retrieval and the guard is the next step.
+- The fasting question grounds on 2:185 and 2:183 is back in the sources the model is shown, but
+  the answer itself is sometimes refused: with twelve sources a side, the model quoted 2:184's
+  words while citing another verse and the guard refused it (`quote_not_in_corpus`). Either the
+  prompt cap comes down or the guard re-attributes a verbatim quote to the offered source that
+  contains it. That decision is Ahmed's.
 
 ## Deployed build
 
