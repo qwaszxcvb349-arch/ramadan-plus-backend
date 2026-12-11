@@ -326,8 +326,11 @@ source is re-attributed to it (`assistant_cite_reattributed`); a span that is a 
 one or two words dropped or added is repaired to that source (`assistant_quote_repaired`); anything
 else refuses the answer as `quote_not_in_corpus`. Only sources offered for that question are ever
 searched, never the whole corpus, which is what keeps an invented hadith from finding a home: it
-appears in none of them, so it still refuses. The cached answer key carries a `CACHE_VERSION`, so a
-change to these rules cannot serve an answer the old rules produced.
+appears in none of them, so it still refuses. The cached answer key carries a `CACHE_VERSION`, and that is not
+housekeeping: any change to the guard, the prompt or the source list changes what a correct answer
+is, so a cache written under the old rules would keep serving answers the new rules would refuse,
+invisibly, looking exactly like the fix had not worked. Bump it in `src/routes/assistant.ts` in the
+same commit as the change that makes it necessary.
 
 **When the embedding is unavailable** (no binding, a failed call, a spent allowance) retrieval
 falls back to the lexical ranking unchanged and the assistant keeps answering. That is a test in
