@@ -121,6 +121,9 @@ pointRoutes.get("/me/rewards", requireAuth, async (c) => {
  */
 pointRoutes.put("/me/rewards", requireAuth, async (c) => {
   const { user } = auth(c);
+  // The selection is one row per person, so this is not a flood risk, but it is a write and every
+  // other write route carries a limiter. 30 a minute is far above a human tapping through frames.
+  await enforceRateLimit(c.env, "rewards-choose", user.id, 30, 60);
   // Evaluate before validating: the rewards a person has are the server's rows, and a rule that
   // needs no action ("none") is granted by this call rather than assumed by the route.
   await evaluateRewards(c.env, user.id);

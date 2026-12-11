@@ -145,3 +145,6 @@ npx wrangler d1 execute ramadan-plus --remote --file schema/migrations/0002_assi
 as which live id, with the reason, and moves existing assignments onto their successor. Apply it
 before deploying the code that ships the new catalogue, otherwise the mapping table is missing
 (the routes still render, because the catalogue itself lives in `src/domain/deeds.ts`).
+`0010_rewards.sql` adds the titles, frames and reward-choice tables and seeds both catalogues; it is
+numbered 0010 because `0009_deed_catalogue.sql` landed first. Applying two files under the same
+number would leave the second silently unapplied.

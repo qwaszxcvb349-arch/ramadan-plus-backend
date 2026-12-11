@@ -108,6 +108,10 @@ export const CERTIFICATE_RULES: CertificateRule[] = [
   },
 ];
 
+/**
+ * The table and column names are interpolated because SQLite cannot bind an identifier. Every
+ * caller passes one of two literals, so nothing here is ever built from a request.
+ */
 async function grantCatalogue(
   env: Env,
   table: "user_titles" | "user_frames",
