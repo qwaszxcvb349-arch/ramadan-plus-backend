@@ -30,10 +30,12 @@ ACCESS_TOKEN_TTL_SECONDS = "1800"
 REFRESH_TOKEN_TTL_SECONDS = "5184000"
 PBKDF2_ITERATIONS = "100000"
 ASSISTANT_DAILY_LIMIT = "30"
+# A model the shared Groq key actually has access to. llama-3.3-70b-versatile is not on it.
+ASSISTANT_MODEL = "qwen/qwen3.8-27b"
 MEDIA_MAX_IMAGE_BYTES = "8388608"
 MEDIA_MAX_VOICE_BYTES = "5242880"
 MEDIA_MAX_STICKER_BYTES = "1048576"
-# GOOGLE_CLIENT_ID, JWT_SECRET, GROQ_API_KEY and ASSISTANT_MODEL are Worker secrets:
+# GOOGLE_CLIENT_ID, JWT_SECRET and GROQ_API_KEY are Worker secrets:
 #   wrangler secret put GOOGLE_CLIENT_ID
 #   wrangler secret put JWT_SECRET
 #   wrangler secret put GROQ_API_KEY

@@ -160,19 +160,27 @@ const google = await call("Google sign-in reports the missing configuration", "P
 });
 must("Google sign-in reports the missing configuration", google.error?.code === "google_sign_in_unavailable", google);
 
-// No model key is configured, so the assistant must refuse with the documented code and the
-// Arabic text the app shows. If a key is ever wired, this step changes to assert a real answer;
-// until then it must not quietly accept a 200 with an apology in it.
-const assistant = await call("the assistant says it is unavailable, in the app's words", "POST", "/assistant/ask", {
+// The assistant: with a model key configured it must answer; on a host with no key
+// (CONTRACT_ASSISTANT=unconfigured, e.g. a local dev worker without the secret) it must
+// refuse with the documented code and the Arabic text the app shows.
+const assistant = await call("the assistant answers a real question", "POST", "/assistant/ask", {
   token: A.token,
-  body: { question: "ما حكم من نسي الصيام؟", locale: "ar" },
-  expect: [503],
+  body: { question: "ما هي أفضل الأعمال في رمضان؟", locale: "ar" },
+  expect: process.env.CONTRACT_ASSISTANT === "unconfigured" ? [503] : [200],
 });
-must("the assistant says it is unavailable", assistant.error?.code === "assistant_unavailable", assistant);
-must(
-  "the assistant says it is unavailable",
-  /المساعد الذكي مش متاح دلوقتي/.test(assistant.error?.message ?? "") && /جرّب تاني بعدين/.test(assistant.error?.message ?? ""),
-  assistant,
-);
+if (process.env.CONTRACT_ASSISTANT === "unconfigured") {
+  must("the assistant says it is unavailable", assistant.error?.code === "assistant_unavailable", assistant);
+  must(
+    "the assistant says it is unavailable",
+    /المساعد الذكي مش متاح دلوقتي/.test(assistant.error?.message ?? "") && /جرّب تاني بعدين/.test(assistant.error?.message ?? ""),
+    assistant,
+  );
+} else {
+  must("the assistant answers", typeof assistant.answer === "string" && assistant.answer.length >= 40, assistant);
+  must("the assistant answers", /[\u0600-\u06FF]/.test(assistant.answer), assistant);
+  must("the assistant answers", typeof assistant.disclaimer_ar === "string" && assistant.disclaimer_ar.length > 0, assistant);
+  must("the assistant answers", assistant.request_id !== undefined, assistant);
+  console.log(`     answer: ${assistant.answer.slice(0, 90).replace(/\s+/g, " ")}...`);
+}
 
 console.log(`\nCONTRACT OK against ${BASE} (${step} calls)`);

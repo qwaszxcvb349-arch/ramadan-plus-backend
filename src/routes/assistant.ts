@@ -38,7 +38,7 @@ async function callModel(env: any, question: string): Promise<AskResult> {
       authorization: `Bearer ${env.GROQ_API_KEY}`,
     },
     body: JSON.stringify({
-      model: env.ASSISTANT_MODEL ?? "llama-3.3-70b-versatile",
+      model: env.ASSISTANT_MODEL ?? "qwen/qwen3.8-27b",
       temperature: 0.3,
       max_tokens: 700,
       messages: [

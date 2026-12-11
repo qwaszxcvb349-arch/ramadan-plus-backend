@@ -41,12 +41,28 @@ npx wrangler deploy
 ## Deployed build
 
 The worker at https://ramadan-plus-backend.hmoo-al-king.workers.dev runs the code at
-commit **f23301c** (deployed 2026-12-11 06:44 EET, version id
-`3e5995c0-f810-434b-8b5b-9c8d965d0c23`). That build carries the Google sign-in 503, the
-all-or-nothing group invites, the trimmed message bodies, and the Arabic message the app
-shows when the assistant has no model key. Check which build is live with
+commit **HEAD of main** as of 2026-12-11 09:19 EET, version id
+`692ee78e-bf5d-4c57-a0d6-1fa7e02ab079`. That build carries the Google sign-in 503, the
+all-or-nothing group invites, the trimmed message bodies, and a working assistant.
+
+Secrets on the service: `JWT_SECRET`, `GOOGLE_CLIENT_ID` (still the placeholder until an
+OAuth client exists), `GROQ_API_KEY` (the ARTEMIS Groq key, used with Ahmed's agreement on
+2026-12-11 for the time being). `ASSISTANT_MODEL` is a plain var, currently
+`qwen/qwen3.8-27b`, because the shared key does not have access to
+`llama-3.3-70b-versatile`; check `GET https://api.groq.com/openai/v1/models` with that key
+before changing it.
+
+The key is shared with ARTEMIS, so the two services share one rate-limit budget. The
+provider's own headers for this key on this model report `x-ratelimit-limit-requests: 1000`
+and `x-ratelimit-limit-tokens: 8000` with the windows the provider sets, so a burst in one
+service can slow the other. RAMADAN+ caps each user at `ASSISTANT_DAILY_LIMIT` (30) requests
+a day, which bounds the app's share but does not reserve any of it.
+
+Check which build is live with
 `node scripts/contract.mjs https://ramadan-plus-backend.hmoo-al-king.workers.dev/v1`: the
-contract asserts all four, so a stale build fails it.
+contract asserts the invite refusals, the blank-message refusal, the Google 503 and a real
+assistant answer, so a stale or unkeyed build fails it. On a host with no model key, run it
+with `CONTRACT_ASSISTANT=unconfigured` to assert the 503 path instead.
 
 The deploy used a scoped token created for the deploy and deleted straight afterwards; the
 account keeps no standing deploy token. Create one per deploy (Workers Scripts, D1, KV,
