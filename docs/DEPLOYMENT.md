@@ -41,11 +41,12 @@ npx wrangler deploy
 ## Deployed build
 
 The worker at https://ramadan-plus-backend.hmoo-al-king.workers.dev runs the code at
-commit **934666e** (deployed 2026-12-11 06:37 EET, version id
-`f653664a-51c6-498d-adde-e9cb9db30ae6`). That build carries the Google sign-in 503, the
-all-or-nothing group invites and the trimmed message bodies. Check which build is live with
+commit **f23301c** (deployed 2026-12-11 06:44 EET, version id
+`3e5995c0-f810-434b-8b5b-9c8d965d0c23`). That build carries the Google sign-in 503, the
+all-or-nothing group invites, the trimmed message bodies, and the Arabic message the app
+shows when the assistant has no model key. Check which build is live with
 `node scripts/contract.mjs https://ramadan-plus-backend.hmoo-al-king.workers.dev/v1`: the
-contract asserts all three, so a stale build fails it.
+contract asserts all four, so a stale build fails it.
 
 The deploy used a scoped token created for the deploy and deleted straight afterwards; the
 account keeps no standing deploy token. Create one per deploy (Workers Scripts, D1, KV,
