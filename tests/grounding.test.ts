@@ -210,6 +210,45 @@ describe("the guard", () => {
     expect(outcome).toMatchObject({ reason: "quote_not_in_corpus" });
   });
 
+  it("replaces a quotation that dropped a word with the source's own text", async () => {
+    // The model quoted 2:184 but left out «منكم». The person must still see the verse itself.
+    const dropped = {
+      answer: "قال الله تعالى: «فمن كان مريضا أو على سفر فعدة من أيام أخر»، فالمريض يفطر ويقضي.",
+      cites: ["q:2:184"],
+      insufficient: false,
+    };
+    const outcome = await verifyGroundedAnswer(env, dropped, { candidates: ["q:2:184", "q:2:183"] });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.answer).toContain(QURAN_2_184);
+    expect(outcome.answer).not.toContain("فمن كان مريضا أو على سفر فعدة من أيام أخر");
+    expect(outcome.answer).toContain("فالمريض يفطر ويقضي");
+  });
+
+  it("serves the verse the model actually quoted, not the model's rendering of it", async () => {
+    const misCited = {
+      answer: "قال الله تعالى: «فمن كان منكم مريضا أو على سفر فعدة من أيام أخر».",
+      cites: ["q:2:183"],
+      insufficient: false,
+    };
+    const outcome = await verifyGroundedAnswer(env, misCited, { candidates: ["q:2:183", "q:2:184"] });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.answer).toContain(QURAN_2_184);
+    expect(outcome.answer).not.toContain("فمن كان منكم مريضا أو على سفر فعدة من أيام أخر");
+    expect(outcome.sources.map((source) => source.id)).toContain("q:2:184");
+  });
+
+  it("refuses a quotation that resolves to no offered source, even with a single citation", async () => {
+    const invented = {
+      answer: "قال النبي ﷺ: «من صلى ركعتين في ليلة القدر غفر الله له ما تقدم من ذنبه».",
+      cites: ["h:65272"],
+      insufficient: false,
+    };
+    const outcome = await verifyGroundedAnswer(env, invented, { candidates: ["h:65272", "h:4525", "q:2:183"] });
+    expect(outcome).toEqual({ ok: false, reason: "quote_not_in_corpus", detail: expect.any(String) });
+  });
+
   it("refuses a citation that is not in the corpus", async () => {
     const outcome = await verifyGroundedAnswer(
       env,

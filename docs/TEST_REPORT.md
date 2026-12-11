@@ -78,3 +78,19 @@ Note: storage isolation is off in `vitest.config.ts` because a Durable Object so
 - Degradation: two tests cover it. An embedder that throws returns the lexical result including
   2:183; a corpus with no vectors at all returns the lexical result. The worker logs
   `grounding_embedding_failed` and answers anyway.
+
+## Quotation substitution, deployed 2026-12-11 (version 8887f12c)
+
+- `npx vitest run` → 11 files, 96 tests, green.
+- `POST /v1/assistant/ask` «ما حكم من أفطر ناسيًا في رمضان؟» → 200, `grounded`, source `h:4525`
+  ("صحيح البخاري، حديث 1933"). It is the twelfth of twelve hadith shown: the index's eight, plus
+  four from the meaning stage.
+- `POST /v1/assistant/ask` «ما حكم صيام المريض في رمضان؟» → 200, `grounded`, sources `q:2:185` and
+  `q:2:184`; `q:2:183` is the fifth of twelve ayat shown. Both answers now carry the corpus's own
+  diacritics inside the quotation marks, which is the visible proof that the model's rendering was
+  replaced by D1's bytes before the response was built.
+- The guard still refuses the invented hadith with a real Bukhari id, with every source offered.
+- A quotation that resolves to no offered source refuses; one that resolves to exactly one is
+  substituted; one that is a source's text missing a word is repaired to that source.
+- Cosmetic, not correctness: a hadith whose own text contains «...» produces nested quote marks
+  after substitution.

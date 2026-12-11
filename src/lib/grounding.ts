@@ -228,12 +228,12 @@ const LEXICAL_WEIGHT = 0.2;
  * (Bukhari 1933) in front of the model when the index ranks it below its first eight.
  */
 const LEXICAL_GUARANTEED = 8;
-/** How many of the ten slots the union of both stages may fill beyond the index's own eight. */
-const FILLED_BY_MIX = 2;
+/** How many slots the union of both stages may fill beyond the index's own eight. */
+const FILLED_BY_MIX = 4;
 
 // Eight of each: enough that a verse matching one rare term but ranking low is still in front of
 // the model, and small enough that a grounded prompt stays around 1,500 tokens.
-const DEFAULT_LIMITS = { quran: 10, hadith: 10, pool: 40 };
+const DEFAULT_LIMITS = { quran: 12, hadith: 12, pool: 40 };
 
 /** How many extra sources coverage may add on top of the ranked list. */
 const COVERAGE_EXTRA = 5;
@@ -511,29 +511,19 @@ export function mergeRanked<T extends { id: string }>(
   ranking: VectorRanking<T>,
   limit: number,
 ): T[] {
+  // The index's own picks are guaranteed, in the index's order. The slots left over belong to the
+  // meaning stage, ordered by how close it found each source, which is the whole point of having a
+  // second stage: it is there to add what the index missed, not to re-vote on what it found.
   const guaranteed = lexical.slice(0, Math.min(LEXICAL_GUARANTEED, limit));
-  const fillSlots = Math.min(FILLED_BY_MIX, Math.max(0, limit - guaranteed.length));
   const chosen = new Set(guaranteed.map((hit) => hit.id));
-  const lexicalPosition = new Map(
-    lexical.map((hit, index) => [hit.id, lexical.length > 1 ? 1 - index / (lexical.length - 1) : 1]),
-  );
-  const rest = [...lexical, ...ranking.hits]
-    .filter((hit) => !chosen.has(hit.id))
-    .map((hit) => ({
-      hit,
-      score:
-        VECTOR_WEIGHT * (ranking.similarity.get(hit.id) ?? 0) + LEXICAL_WEIGHT * (lexicalPosition.get(hit.id) ?? 0),
-    }))
-    .sort((a, b) => b.score - a.score)
-    .map((entry) => entry.hit);
-  const seen = new Set<string>();
+  const fillSlots = Math.min(FILLED_BY_MIX, Math.max(0, limit - guaranteed.length));
   const filled: T[] = [];
-  for (const hit of rest) {
+  const seen = new Set<string>();
+  for (const hit of ranking.hits) {
     if (filled.length >= fillSlots) break;
-    if (seen.has(hit.id)) continue;
+    if (chosen.has(hit.id) || seen.has(hit.id)) continue;
     seen.add(hit.id);
     filled.push(hit);
-    if (filled.length >= fillSlots) break;
   }
   return [...guaranteed, ...filled];
 }
@@ -654,6 +644,40 @@ export function extractQuotes(answer: string): string[] {
   return quotes;
 }
 
+/** Where each quoted span sits in the answer, so it can be replaced by the source's own text. */
+export function quoteSpans(answer: string): { start: number; end: number; text: string }[] {
+  const spans: { start: number; end: number; text: string }[] = [];
+  for (const pattern of QUOTE_PATTERNS) {
+    for (const match of answer.matchAll(pattern)) {
+      const inner = match[1];
+      if (!inner) continue;
+      const at = match.index ?? 0;
+      const start = at + match[0].indexOf(inner);
+      spans.push({ start, end: start + inner.length, text: inner });
+    }
+  }
+  return spans.sort((a, b) => a.start - b.start);
+}
+
+/**
+ * Whether a quotation is the source's text with a word dropped or added inside it, which is the
+ * commonest way a model damages a verse it means to quote. Words must appear in order, almost all
+ * of them, and only one or two may be missing: a text that merely shares vocabulary does not pass.
+ */
+export function nearMatch(text: string, quote: string): boolean {
+  const words = quote.split(" ").filter(Boolean);
+  if (words.length < 5) return false;
+  let position = 0;
+  let found = 0;
+  for (const word of words) {
+    const at = text.indexOf(word, position);
+    if (at === -1) continue;
+    found += 1;
+    position = at + word.length;
+  }
+  return words.length - found <= 2 && found / words.length >= 0.75;
+}
+
 /**
  * The guard. Takes what the model returned and the ids it was offered, and either produces the
  * sources the app may show or refuses the whole answer.
@@ -691,46 +715,84 @@ export async function verifyGroundedAnswer(
     sources.push(source);
   }
 
-  // A quote may match the hadith text or the source's own explanation: both are the source's
-  // words, verbatim. What it may never do is match nothing.
+  // Scripture never reaches the person in the model's words. Every span the model put between
+  // quotation marks is resolved to one offered source and then replaced, in the answer the server
+  // builds, with that source's own text out of D1. The model writes prose and cites ids; the words
+  // of a verse or a hadith are never its own. A span that resolves to no single offered source is
+  // still a refusal, which is what keeps an invented hadith from finding a home.
   const sourceText = (source: GroundingSource): string =>
     normalizeArabic(source.type === "hadith" && source.explanation ? `${source.text} ${source.explanation}` : source.text);
-  const corpus = sources.map(sourceText);
-  const quotes = extractQuotes(value.answer);
-  const unmatched = quotes.filter((quote) => !corpus.some((text) => text.includes(quote)));
+  const spans = quoteSpans(value.answer);
+  if (!spans.length) return { ok: true, answer: value.answer.trim(), sources };
 
-  // Re-attribution, and nothing wider than it. When the model typed a correct quotation next to
-  // the wrong reference, the quotation is still one of the offered sources' own words: it is
-  // added to the sources under the one id that contains it, so a citation slip does not turn a
-  // correct answer into a decline. A quotation found in none of the offered sources is a
-  // fabrication and still refuses, and a quotation found in more than one is ambiguous and also
-  // refuses. Only the sources offered for this question are searched, never the whole corpus.
-  const reattributed: string[] = [];
-  if (unmatched.length) {
-    const cited = new Set(sources.map((source) => source.id));
-    const offeredIds = (options.candidates ?? []).filter((id) => !cited.has(id));
-    const others: GroundingSource[] = [];
-    for (const id of offeredIds) {
+  const cited = new Map(sources.map((source) => [source.id, source]));
+  let offeredSources: GroundingSource[] | null = null;
+  const loadOffered = async (): Promise<GroundingSource[]> => {
+    if (offeredSources) return offeredSources;
+    const list: GroundingSource[] = [...sources];
+    for (const id of options.candidates ?? []) {
+      if (cited.has(id)) continue;
       const source = await getGroundingSource(env, id);
-      if (source) others.push(source);
+      if (source) list.push(source);
     }
-    for (const quote of unmatched) {
-      const holders = others.filter((source) => sourceText(source).includes(quote));
-      if (holders.length !== 1) {
-        return { ok: false, reason: "quote_not_in_corpus", detail: quote.slice(0, 60) };
-      }
+    offeredSources = list;
+    return list;
+  };
+
+  const resolved = new Map<number, GroundingSource>();
+  for (let index = 0; index < spans.length; index++) {
+    const quote = normalizeArabic(spans[index]!.text);
+    const exact = sources.filter((source) => sourceText(source).includes(quote));
+    if (exact.length === 1) {
+      resolved.set(index, exact[0]!);
+      continue;
+    }
+    if (exact.length > 1) return { ok: false, reason: "quote_not_in_corpus", detail: quote.slice(0, 60) };
+
+    const offered = await loadOffered();
+    const holders = offered.filter((source) => !cited.has(source.id) && sourceText(source).includes(quote));
+    if (holders.length > 1) return { ok: false, reason: "quote_not_in_corpus", detail: quote.slice(0, 60) };
+    if (holders.length === 1) {
       const holder = holders[0]!;
-      if (!sources.some((source) => source.id === holder.id)) sources.push(holder);
-      reattributed.push(holder.id);
+      sources.push(holder);
+      cited.set(holder.id, holder);
+      resolved.set(index, holder);
       console.log(
         JSON.stringify({
           event: "assistant_cite_reattributed",
-          cited: [...cited],
+          cited: [...cited.keys()].filter((id) => id !== holder.id),
           attributed_to: holder.id,
           quote: quote.slice(0, 60),
         }),
       );
+      continue;
     }
+
+    // The model damaged a quotation it meant to copy. The source it belongs to is the one whose
+    // text it nearly is, and the answer gets that source's text instead of the damaged span.
+    const near = offered.filter((source) => nearMatch(sourceText(source), quote));
+    if (near.length !== 1) return { ok: false, reason: "quote_not_in_corpus", detail: quote.slice(0, 60) };
+    const holder = near[0]!;
+    if (!cited.has(holder.id)) {
+      sources.push(holder);
+      cited.set(holder.id, holder);
+    }
+    resolved.set(index, holder);
+    console.log(
+      JSON.stringify({
+        event: "assistant_quote_repaired",
+        attributed_to: holder.id,
+        quote: quote.slice(0, 60),
+      }),
+    );
   }
-  return { ok: true, answer: value.answer.trim(), sources };
+
+  let answer = value.answer;
+  for (let index = spans.length - 1; index >= 0; index--) {
+    const span = spans[index]!;
+    const source = resolved.get(index);
+    if (!source) return { ok: false, reason: "quote_not_in_corpus", detail: span.text.slice(0, 60) };
+    answer = answer.slice(0, span.start) + source.text + answer.slice(span.end);
+  }
+  return { ok: true, answer: answer.trim(), sources };
 }

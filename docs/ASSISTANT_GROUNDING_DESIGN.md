@@ -308,13 +308,26 @@ both failed:
   the hadith that answers it (Bukhari 1933, `h:4525`) ranks below the index's first eight: the
   question's words are generic and the hadith says «نسي».
 
-What runs now: the index's first eight picks per kind always go to the model in the index's order,
-and up to two more slots are filled from the union of both stages by 0.8 cosine + 0.2 word
-coverage, ten per kind. At ten, the Bukhari 1933 hadith is the eleventh hadith by the mix, so
-«ما حكم من أفطر ناسيًا في رمضان؟» no longer reaches it and declines; at twelve it was eighth of
-twelve and the answer grounded. That trade is Ahmed's to settle, and the constant is
-`FILLED_BY_MIX` next to `LEXICAL_GUARANTEED`. The index guarantees the verses a fiqh question is about; the
-vector adds the source whose wording the question does not share.
+What runs now, at twelve sources a side: the index's first eight picks per kind go to the model in
+the index's order, and the remaining four slots belong to the meaning stage, filled by how close it
+found each source. The split is deliberate: the index guarantees the verses a fiqh question is
+about (2:183 among them), and the vector adds what the index missed, which is the hadith that
+answers «أفطر ناسيًا» (Bukhari 1933, `h:4525`, the twelfth of twelve). Giving the fill slots a vote
+on what the index already found was measured and dropped: at that setting `h:4525` fell out and the
+question declined again. Constants: `LEXICAL_GUARANTEED` and `FILLED_BY_MIX` in `src/lib/grounding.ts`.
+
+### The model's quotation never reaches the person
+
+Whatever the model writes between «...» or ﴿...﴾ is replaced, in the answer the server builds,
+with the resolved source's own text out of D1. The model writes prose and cites ids; every
+character of scripture the person reads is the corpus's. Resolution, in order: a span found
+verbatim in exactly one cited source uses that source; a span found in exactly one other *offered*
+source is re-attributed to it (`assistant_cite_reattributed`); a span that is a source's text with
+one or two words dropped or added is repaired to that source (`assistant_quote_repaired`); anything
+else refuses the answer as `quote_not_in_corpus`. Only sources offered for that question are ever
+searched, never the whole corpus, which is what keeps an invented hadith from finding a home: it
+appears in none of them, so it still refuses. The cached answer key carries a `CACHE_VERSION`, so a
+change to these rules cannot serve an answer the old rules produced.
 
 **When the embedding is unavailable** (no binding, a failed call, a spent allowance) retrieval
 falls back to the lexical ranking unchanged and the assistant keeps answering. That is a test in
@@ -327,16 +340,6 @@ still read in one D1 call per question at the new size, and the two named cases 
 case «كيف أتعلم البرمجة من الصفر؟» (which must keep declining). `scripts/retrieval-probe.mjs`
 prints the lexical and vector rankings side by side for any question, so a weight can be checked
 without deploying.
-
-**Re-attribution in the guard.** When the model types a correct quotation next to the wrong
-reference, the guard looks for that quotation in the other sources offered for this question. If
-exactly one contains it, the citation is corrected to that source and the answer is accepted; if
-none does, the answer is refused as before, and if more than one does, it is refused as ambiguous.
-The search never goes beyond what retrieval offered, so a fabrication cannot find a home, and the
-promise is unchanged: what the app shows under a reference is that source's own text. Every
-re-attribution logs `assistant_cite_reattributed` with the cited ids and the id it was attributed
-to; if that line shows up on a third of answers, the prompt is too big and the prompt is what
-should change.
 
 **The query log.** Every answer logs `assistant_retrieval` with the question, the ids the model was
 shown, the status and the decline reason. A decline can then be read correctly later: retrieval

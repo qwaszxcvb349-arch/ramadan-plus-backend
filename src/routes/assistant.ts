@@ -123,9 +123,16 @@ async function sha256Hex(text: string): Promise<string> {
  * never replayed into a different conversation. Two people asking the same opening question
  * share one paid call.
  */
+/**
+ * Bumped whenever the guard, the prompt or the source list a cached answer was built from changes.
+ * A cached answer must not outlive the rules that produced it: after a change to how scripture is
+ * verified or replaced, an old row is a wrong answer served as a fast one.
+ */
+const CACHE_VERSION = "2";
+
 export async function cacheKey(question: string, history: Turn[]): Promise<string> {
   const context = history.map((t) => `${t.question}\u0000${t.answer}`).join("\u0001");
-  return sha256Hex(`${normalizeQuestion(question)}\u0002${context}`);
+  return sha256Hex(`${normalizeQuestion(question)}\u0002${context}\u0003${CACHE_VERSION}`);
 }
 
 function creditsOf(sources: GroundingSource[]): Credit[] {
