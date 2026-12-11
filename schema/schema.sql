@@ -379,6 +379,45 @@ CREATE TABLE IF NOT EXISTS certificates (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_certificates_user_type ON certificates(user_id, type, serial);
 
+CREATE TABLE IF NOT EXISTS titles (
+  id         TEXT PRIMARY KEY,
+  name_ar    TEXT NOT NULL,
+  icon       TEXT NOT NULL DEFAULT '🏷️',
+  rule_kind  TEXT,
+  rule_value INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS user_titles (
+  user_id   TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title_id  TEXT NOT NULL REFERENCES titles(id),
+  earned_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, title_id)
+);
+
+CREATE TABLE IF NOT EXISTS frames (
+  id         TEXT PRIMARY KEY,
+  name_ar    TEXT NOT NULL,
+  icon       TEXT NOT NULL DEFAULT '🖼️',
+  rule_kind  TEXT,
+  rule_value INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS user_frames (
+  user_id   TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  frame_id  TEXT NOT NULL REFERENCES frames(id),
+  earned_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, frame_id)
+);
+
+-- The title and the frame a person chose to show. Null means "none chosen", which is different
+-- from "not earned": the rows in user_titles / user_frames are what says whether it is earned.
+CREATE TABLE IF NOT EXISTS reward_choices (
+  user_id    TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  title_id   TEXT,
+  frame_id   TEXT,
+  updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS daily_assignments (
   id          TEXT PRIMARY KEY,
   user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

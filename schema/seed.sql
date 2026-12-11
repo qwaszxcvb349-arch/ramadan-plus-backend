@@ -10,6 +10,23 @@ INSERT OR IGNORE INTO badges (id, name_ar, icon, rule_kind, rule_value) VALUES
   ('fajr_30', 'رجال الفجر ٣٠', '🏅', 'fajr_days', 30),
   ('khatma_complete', 'ختمة كاملة', '📖', 'khatma_complete', 1);
 
+-- Titles (ألقاب) and frames (إطارات شخصية). Same shape as badges: the rule is data, so a title
+-- can be added or retuned without an app release. `none` means everyone has it from the start.
+INSERT OR IGNORE INTO titles (id, name_ar, icon, rule_kind, rule_value) VALUES
+  ('title_beginner', 'بداية الطريق', '🌱', 'none', 0),
+  ('title_reader', 'رفيق الصفحة', '📖', 'points', 300),
+  ('title_dawn', 'من رجال الفجر', '🌅', 'fajr_days', 7),
+  ('title_steady', 'صاحب الثبات', '🕌', 'fajr_days', 30),
+  ('title_khatma', 'خاتم الختمة', '📜', 'khatma_complete', 1),
+  ('title_summit', 'أعلى المقام', '🏔️', 'points', 10000);
+
+INSERT OR IGNORE INTO frames (id, name_ar, icon, rule_kind, rule_value) VALUES
+  ('frame_plain', 'إطار بسيط', '⬜', 'none', 0),
+  ('frame_crescent', 'إطار الهلال', '🌙', 'points', 100),
+  ('frame_dawn', 'إطار الفجر', '🌄', 'fajr_days', 3),
+  ('frame_khatma', 'إطار الختمة', '📗', 'khatma_complete', 1),
+  ('frame_gold', 'إطار ذهبي', '🟨', 'points', 4000);
+
 INSERT OR IGNORE INTO gifts (id, name_ar, emoji, description_ar, category) VALUES
   ('gift_lantern', 'فانوس رمضان', '🏮', 'فانوس يضيء المحادثة.', 'classic'),
   ('gift_dates', 'تمر الإفطار', '🌴', 'طبق تمر للإفطار.', 'iftar'),

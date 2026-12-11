@@ -6,6 +6,7 @@ import { decodeCursor, encodeCursor, errors, nowIso, parseJson } from "../lib/ht
 import { notify } from "../lib/notify";
 import { enforceRateLimit } from "../lib/ratelimit";
 import { awardPoints, evaluateBadges, getPointsSummary, POINT_VALUES } from "../domain/points";
+import { chooseRewards, evaluateRewards, rewardsView } from "../domain/rewards";
 
 const pointRoutes = new Hono<App>();
 
@@ -60,6 +61,9 @@ pointRoutes.post("/points/events", requireAuth, async (c) => {
   const result = await awardPoints(c.env, user.id, body.kind, body.source_id);
   if (!result.duplicate) {
     const badges = await evaluateBadges(c.env, user.id);
+    // Titles, frames and certificates are granted here as well as in the worship routes, so a
+    // reward lands on the event that earned it instead of waiting for the rewards screen.
+    await evaluateRewards(c.env, user.id);
     notify(c, c.env, [user.id], "points.awarded", {
       amount: result.awarded,
       balance: result.balance,
@@ -95,6 +99,47 @@ pointRoutes.get("/me/certificates", requireAuth, async (c) => {
     .bind(user.id)
     .all();
   return c.json({ items: rows.results, next_cursor: null });
+});
+
+/**
+ * Everything the rewards screen draws in one answer: the points summary, the badge catalogue with
+ * what is earned, the titles and frames with what is earned, the certificates, and the selection.
+ *
+ * It evaluates first. A person who qualified for a title through an older path should see it when
+ * they open the screen, not only after their next award; evaluation is idempotent, so reading this
+ * endpoint cannot grant anything twice.
+ */
+pointRoutes.get("/me/rewards", requireAuth, async (c) => {
+  const { user } = auth(c);
+  await evaluateRewards(c.env, user.id);
+  return c.json(await rewardsView(c.env, user.id));
+});
+
+/**
+ * Sets the title and/or the frame the person shows. A reward that was not earned is refused with
+ * 403 - the client cannot grant itself a title by asking for it - and `null` clears the choice.
+ */
+pointRoutes.put("/me/rewards", requireAuth, async (c) => {
+  const { user } = auth(c);
+  // Evaluate before validating: the rewards a person has are the server's rows, and a rule that
+  // needs no action ("none") is granted by this call rather than assumed by the route.
+  await evaluateRewards(c.env, user.id);
+  const body = await parseJson(
+    c,
+    z.object({
+      title_id: z.string().max(40).nullable().optional(),
+      frame_id: z.string().max(40).nullable().optional(),
+    }),
+  );
+  try {
+    await chooseRewards(c.env, user.id, body);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "";
+    if (message === "title_not_earned") throw errors.forbidden("That title has not been earned.");
+    if (message === "frame_not_earned") throw errors.forbidden("That frame has not been earned.");
+    throw error;
+  }
+  return c.json(await rewardsView(c.env, user.id));
 });
 
 export default pointRoutes;

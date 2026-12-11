@@ -399,6 +399,36 @@ Levels: thresholds `[0, 100, 300, 600, 1000, 1500, 2200, 3000, 4000, 5200, 6600,
 
 - `GET /badges` → catalogue; `GET /me/badges` → earned with `earned_at`.
 - `GET /me/certificates` → certificates earned (khatma, fajr 30, ramadan complete); each has `id, type, title_ar, issued_at, serial`.
+- `GET /me/rewards` → everything the rewards screen draws in one answer:
+
+```json
+{
+  "points": { "balance": 1250, "level": 4, "level_name_ar": "إخلاص", "next_level_at": 1500,
+              "points_to_next_level": 250, "earned_today": 45 },
+  "badges":       [{ "id", "name_ar", "icon", "rule_kind", "rule_value", "earned_at" }],
+  "titles":       [{ "id", "name_ar", "icon", "rule_kind", "rule_value", "earned_at" }],
+  "frames":       [{ "id", "name_ar", "icon", "rule_kind", "rule_value", "earned_at" }],
+  "certificates": [{ "id", "type", "title_ar", "serial", "issued_at" }],
+  "selected":     { "title_id": "title_beginner", "frame_id": null },
+  "counts":       { "badges_earned": 1, "badges_total": 8, "titles_earned": 1, "titles_total": 6,
+                    "frames_earned": 1, "frames_total": 5, "certificates": 1 }
+}
+```
+
+  The catalogues are complete and `earned_at` is the only thing that says whether a reward is
+  held: `null` means not earned. `rule_kind` is one of `none | points | fajr_days |
+  khatma_complete | deed_days`, and the app writes the sentence; the server never sends prose for
+  a rule. Reading this endpoint evaluates the rules first, so a reward earned through any path
+  appears without waiting for another event, and evaluation is idempotent.
+- `PUT /me/rewards` `{ "title_id"?: string|null, "frame_id"?: string|null }` → the same body as
+  `GET /me/rewards`. An omitted field is left as it is; an explicit `null` clears the choice; a
+  reward that was not earned → `403 forbidden`, and nothing changes. The selection is what the
+  person shows, never what they own: ownership stays in `user_titles` / `user_frames`.
+
+Titles and frames are server-owned catalogues seeded in `schema/seed.sql`, the same shape as
+badges, so a new title is a row and not an app release. Certificates are issued once per account
+per type (`khatma`, `fajr_30`, `ramadan_complete`), with a serial the server derives; the unique
+index on `(user_id, type, serial)` is what makes a second issue impossible.
 
 ---
 
