@@ -37,14 +37,16 @@ src/routes/*.ts       one file per area of the API contract
 src/domain/*.ts       points table and levels, deed rotation, gift catalogue, usernames
 src/durable/inbox.ts  one Durable Object per user: holds live sockets, fans events out
 tests/*.test.ts       run inside the real Workers runtime against a real D1
-docs/                 API contract, security model, test report
+corpus/               the Quran text and the hadith, with their sources and terms
+scripts/              corpus fetch and ingest, the end-to-end contract, the CI steps
+docs/                 API contract, security model, test report, grounding design
 ```
 
 ## Run it
 
 ```bash
 npm install
-npm test                      # 52 tests, real workerd + real D1
+npm test                      # 74 tests, real workerd + real D1
 npx wrangler dev              # local server on :8787
 ```
 
@@ -57,6 +59,8 @@ npx wrangler d1 execute ramadan-plus --remote --file=./schema/seed.sql
 npx wrangler secret put JWT_SECRET
 npx wrangler secret put GOOGLE_CLIENT_ID
 npx wrangler secret put GROQ_API_KEY           # optional; assistant returns 503 without it
+node scripts/apply-migration.mjs schema/migrations/0003_grounding.sql
+node scripts/ingest-corpus.mjs                 # the Quran text and the hadith, ~30s
 npx wrangler deploy
 ```
 

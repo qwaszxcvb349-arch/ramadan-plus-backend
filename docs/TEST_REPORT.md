@@ -2,7 +2,7 @@
 
 Command: `npm test` (vitest with `@cloudflare/vitest-pool-workers`).
 Runtime: the real Workers runtime (workerd) with a real D1 database. Not mocks, not Node.
-Result at the time of writing: **52 passed, 0 failed** (9 files).
+Result at the time of writing: **74 passed, 0 failed** (10 files).
 
 | file | covers |
 |---|---|
@@ -14,6 +14,7 @@ Result at the time of writing: **52 passed, 0 failed** (9 files).
 | `tests/deeds.test.ts` (5) | 45 deeds, 30 per day, deterministic, all 45 covered in 3 days, different per user |
 | `tests/assistant.test.ts` (2) | model proxied, key never returned to the client, provider failure returns 503 instead of a fake answer |
 | `tests/groups.test.ts` (2) | inviting a stranger is refused with 403 and creates nothing; a second pending invite and an invite to an existing member are both 409 |
+| `tests/grounding.test.ts` (19) | the worker and the ingest script normalise identically; retrieval finds the fasting ayat for a question about fasting while ill and returns the stored text byte for byte with its grade and credit; an unrelated question returns nothing at all; the references endpoint carries the Tanzil and HadeethEnc notices; **a fabricated hadith with a real reference is refused** (`quote_not_in_corpus`), as are an unknown id, an id retrieval never offered, an answer with no citations and a malformed answer; a grounded answer passes and its source text is the corpus's own |
 | `tests/realtime.test.ts` (2) | WebSocket upgrade refused without a valid token; a message sent over REST reaches the other member's open socket as `message.new` |
 
 ## Live checks against the deployed service
@@ -26,6 +27,13 @@ Run against `https://ramadan-plus-backend.hmoo-al-king.workers.dev` on 2026-12-1
 - `POST /v1/points/events` with `amount: 9999` → `{"awarded":5,"balance":5,"duplicate":false}`.
 - A third account reading that conversation → `404`.
 - Email registration with PBKDF2 at 100,000 iterations → `201` (so the CPU budget holds).
+
+Run against the same host on 2026-12-11, after the corpus was ingested:
+
+- `GET /v1/references/search?q=ما حكم صيام المريض في رمضان` → 200, 8 ayat and 8 hadith, top verse
+  `q:2:185` (شهر رمضان ... فمن كان مريضا), top hadith `h:65517` (صحيح البخاري 1969).
+- `GET /v1/references/search?q=كيف أبرمج تطبيق أندرويد بالكوتلن` → 200, `{"quran":0,"hadith":0}`.
+- `GET /v1/references/q:2:183` → 200, text length 129, `source: "Tanzil Project"`, notice present.
 
 Note: storage isolation is off in `vitest.config.ts` because a Durable Object socket outlives a test and cannot be snapshotted. The suite is written to tolerate shared storage (unique ids per test, idempotent schema).
 

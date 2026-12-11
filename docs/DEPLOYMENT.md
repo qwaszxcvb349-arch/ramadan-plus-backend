@@ -8,7 +8,7 @@ Base path for the app: `https://ramadan-plus-backend.hmoo-al-king.workers.dev/v1
 | resource | name | notes |
 |---|---|---|
 | Worker | `ramadan-plus-backend` | TypeScript, Hono |
-| D1 | `ramadan-plus` (`ceb5402e-9dcf-47fb-be03-1c05d14b50ba`) | 46 tables, FTS5 index on messages |
+| D1 | `ramadan-plus` (`ceb5402e-9dcf-47fb-be03-1c05d14b50ba`) | 49 tables, FTS5 indexes on messages and on the grounding corpus |
 | KV | `MEDIA_KV` (`c5e703c77f074a9f9d4555e6c8f09a21`) | media bytes; R2 is not used because enabling it requires a payment method |
 | Durable Object | `Inbox` (SQLite-backed class) | one per user, holds that user's WebSockets |
 
@@ -23,6 +23,24 @@ Worker secrets (set with `wrangler secret put`, never in the repo):
 - Durable Objects: SQLite-backed classes are available on the free plan.
 - A Worker on `workers.dev` took about 30 seconds to become reachable after the first deploy.
 
+## The grounding corpus
+
+The Quran text and the hadith the assistant may cite live in D1, written once by
+`scripts/ingest-corpus.mjs` from the files in `corpus/` (see `corpus/SOURCES.md` for where they
+came from and the terms they are used under). Order matters, and this order is the one that
+caused an outage when it was skipped:
+
+```bash
+export CLOUDFLARE_API_TOKEN=...      # needs D1: Edit for the migration and the ingest
+node scripts/apply-migration.mjs schema/migrations/0003_grounding.sql
+node scripts/ingest-corpus.mjs       # 6,236 ayat + 1,840 hadith, about 30 seconds
+# verify before deploying code that reads it
+```
+
+Re-running the ingest is safe: every row is keyed by its own id, and the search index is rebuilt.
+To refresh the corpus itself, `node scripts/fetch-corpus.mjs` downloads both sources again, filters
+the hadith, and rewrites `corpus/SOURCES.md` with the counts it kept and dropped.
+
 ## To redeploy
 
 ```bash
@@ -35,8 +53,11 @@ npx wrangler deploy
 
 - `GOOGLE_CLIENT_ID` currently holds a placeholder. Google Sign-In will reject every token until
   the app's OAuth client ID (package name + SHA-1 registered in Google Cloud) is set.
-- `GROQ_API_KEY` is not set, so `/v1/assistant/ask` returns `503 assistant_unavailable` instead
-  of a fake answer.
+- `GROQ_API_KEY` is set to the ARTEMIS key, on Ahmed's instruction («استخدم مفتاح ارتميس حاليا»).
+  It is shared, and its real ceiling is per-model tokens per minute, so the two projects compete.
+  A second free key is his decision.
+- The corpus is ingested, but `/v1/assistant/ask` does not use it yet: answers still come back
+  with `sources: []`. Wiring the answer path to retrieval and the guard is the next step.
 
 ## Deployed build
 

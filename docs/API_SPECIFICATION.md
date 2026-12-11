@@ -437,6 +437,29 @@ a server (messages, gifts, friend requests, group activity, group reminders).
   Do not reword it into an apology or a promise of a date, and do not retry in a loop.
   The same text comes back when the provider itself fails, so the client needs one branch, not two.
 
+### References (the grounding corpus, no model involved)
+
+- `GET /references/search?q=<question>&kind=all|quran|hadith`
+  → `200 { "query", "tokens": ["صيام","المريض"], "counts": { "quran": 8, "hadith": 8 },
+  "quran": [...], "hadith": [...], "notices": { "quran": "...", "hadith": "..." } }`.
+  Public, read-only, no auth. `q` is 2 to 300 characters. When the corpus has nothing relevant
+  both lists are empty and `counts` are zero: that is the answer, not an error, and the client
+  must not treat it as a failure.
+- A quran item is `{ "type": "quran", "id": "q:2:183", "surah": 2, "ayah": 183, "surah_name":
+  "البقرة", "text": "...", "source": "Tanzil Project", "source_url": "https://tanzil.net",
+  "notice": "...", "matched": 2 }`.
+- A hadith item is `{ "type": "hadith", "id": "h:65272", "collection": "صحيح البخاري", "number":
+  "1915", "grade": "صحيح", "attribution": "...", "text": "...", "explanation": "..." | null,
+  "source": "HadeethEnc.com", "source_url": "https://hadeethenc.com", "notice": "...",
+  "matched": 2 }`.
+- `text` is the source's own text, copied on the server and never written by the model. The app
+  must render `notice` and link `source_url` wherever that text appears: the Tanzil terms require
+  the credit and the link, and HadeethEnc requires the credit.
+- `explanation` is the source's explanation. Show it, if at all, under the hadith and labelled as
+  the source's explanation. It is never the answer.
+- `GET /references/<id>` (`q:<surah>:<ayah>` or `h:<hadeeth-id>`) → `200` with the same object,
+  `404` when it is not stored.
+
 ---
 
 ## 11. Realtime (WebSocket)

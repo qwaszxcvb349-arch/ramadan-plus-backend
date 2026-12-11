@@ -63,7 +63,7 @@ export function sqlNumber(value) {
  * Runs multi-row INSERTs in chunks that stay under D1's per-statement size limit.
  * Values are already-escaped SQL literals; this only decides where to cut.
  */
-export async function insertRows(table, columns, rows, { chunkBytes = 70000, label = table, onProgress } = {}) {
+export async function insertRows(table, columns, rows, { chunkBytes = Number(process.env.CORPUS_CHUNK_BYTES ?? 35000), label = table, onProgress } = {}) {
   const head = `INSERT OR REPLACE INTO ${table} (${columns.join(", ")}) VALUES `;
   let batch = [];
   let batchBytes = head.length;

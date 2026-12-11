@@ -1,7 +1,10 @@
 # Assistant grounding: design and sources
 
-Status: proposal. Nothing here is built or deployed. This is the design B, plus the terms of
-the sources it would use, so the choice can be made with the licences in hand.
+Status: step 1 is built and deployed. The corpus is in D1, retrieval is live at
+`GET /v1/references/search`, and the guard that refuses an invented hadith exists with tests
+around it. What is **not** built is the answer path: `/v1/assistant/ask` still answers without
+references, and nothing in this document is wired into it yet. Sections 4 and 5 are the part
+still to come.
 
 ## 1. What it has to guarantee
 
@@ -65,23 +68,50 @@ So v1 grounds on Quran text and hadith, which have clear terms, and leaves tafsi
 specific tafsir is wanted later, the right move is to pick the work and read its publisher's
 terms, not to take whichever endpoint serves it.
 
+**Decided, 2026-12-11: no tafsir in v1.** The reason to keep it out is the reason the whole
+design exists: the Quran text and the hadith are the two sources whose terms we can meet *and*
+whose text carries a reference a person can go and check. A tafsir served from a scrape would be
+the one part of an answer nobody could verify. Do not "fix" this by adding `spa5k/tafsir_api`
+back: its MIT licence covers the repository, not the tafsir texts it serves.
+
 ## 3. Corpus and retrieval
 
-Two tables in D1, written by an ingest script that runs once and can be re-run:
+Built as `schema/migrations/0003_grounding.sql`, written by `scripts/ingest-corpus.mjs` from the
+files in `corpus/`:
 
 ```
-grounding_quran(id, surah, ayah, text, source, source_url, notice)
-grounding_hadith(id, text, grade, attribution, reference, explanation, source, source_url)
+grounding_quran(id, surah, ayah, surah_name, text, search_text, source, source_url, notice)
+grounding_hadith(id, hadeeth_enc_id, collection, number, grade, attribution, text,
+                 explanation, search_text, reference, source, source_url, notice)
+grounding_search  -- one FTS5 index over both, doc + kind + body
 ```
 
-Retrieval is keyword based over SQLite full-text search, not embeddings: free, explainable, and
-a bad hit is visible as a bad hit. FTS5 support in D1 is the one thing to confirm before
-building; if it is unavailable, the fallback is a normalised-token table with trigram matching,
-slower but sufficient at this corpus size.
+`text` holds the source text byte for byte; `search_text` is a normalised copy used only for
+matching. Ingested 2026-12-11: **6,236 ayat and 1,840 hadith**, 8,076 rows in the index.
 
-Query path: normalise the question the same way the cache key does (diacritics, alef/ya/ta
-variants), pull the top few ayat and hadith above a score floor, and pass them to the model as
-numbered candidates. Nothing else is passed.
+FTS5 is available on D1 and now confirmed against the real database, not just locally. The
+tokenizer is `unicode61 remove_diacritics 2`, but Arabic harakat are stripped before indexing by
+our own normaliser, because SQLite's `remove_diacritics` only handles Latin. Each word is indexed
+twice, with and without its definite article, so a question that says «صيام» finds «الصيام».
+
+Query path: normalise the question (harakat, tatweel, alef/ya/ta variants, punctuation), drop
+stopwords and one- and two-letter words, then ask the index for candidates. A candidate has to
+match about half the question's terms (never fewer than one), which is a cost guard rather than a
+verdict: the model still decides, and an empty result is a decline, never a licence to answer
+from memory. Eight ayat and eight hadith go to the model. A grounded prompt is roughly 1,500
+tokens.
+
+Terms are weighted by how rare they are in the corpus, `log((N + 1) / (df + 0.5))`, with `df`
+counted from the index itself for the prefix query that will actually run. Without that, a
+question containing «حكم» pulled in every verse containing «حكمة», and the fasting verses ranked
+below them. Measured on the deployed service with `ما حكم صيام المريض في رمضان`, the top eight
+ayat are now 2:196, 2:185, 5:95, 2:183, 2:187, 48:17, 2:184, 24:61: the verses that answer the
+question are in front of the model.
+
+Known limitation, stated rather than hidden: ranking is still lexical, so a verse that shares the
+right rare word can outrank the verse that means the right thing. Nothing here understands
+meaning, which is why the model is asked to choose and why an empty or poor candidate list ends in
+a decline rather than in prose from memory.
 
 ## 4. Answer contract
 
@@ -140,15 +170,24 @@ with them.
 
 ## 8. Rollout
 
-1. Ingest script, corpus tables, licence notices stored with the text. No model involvement.
-2. Retrieval endpoint behind the assistant, returning candidates only, proven with real questions.
-3. The answer contract and the guard, with the fabricated-hadith test.
-4. Attribution in the app: a source line under each answer, a licences screen naming Tanzil and
-   HadeethEnc with their notices.
+1. **Done.** Corpus, ingest, licence notices stored with the text, no model involved.
+2. **Done.** `GET /v1/references/search` and `GET /v1/references/:id` return candidates and the
+   stored text with their credit; proven against the deployed service.
+3. **Next.** The answer contract and the guard wired into `/assistant/ask`, with the
+   fabricated-hadith test failing loudly if the guard ever lets a quote through.
+4. **Next.** Attribution in the app: a source line under each answer, a licences screen naming
+   Tanzil and HadeethEnc with their notices.
 
-## 9. Open questions
+## 9. Decisions taken (2026-12-11)
 
-- Tafsir: wanted now, or is Quran text plus hadith enough for the first version?
-- Does he want the hadith explanation shown, or only the text and its reference?
-- Any hadith collection he trusts more than HadeethEnc's selection, given its terms are the ones
-  we can actually meet?
+- **Tafsir:** out of v1, for the reason in section 2.
+- **The explanation:** shown when the source provides one, under the verse or hadith and labelled
+  as the source's explanation. Never as the answer, and never in the model's words.
+- **Collections:** the recognised ones only, Bukhari, Muslim and the four sunan, and every hadith
+  carries its grade to the screen. A hadith graded weak or left ungraded does not appear at all;
+  the ingest drops it and prints how many it dropped (14 on the first run).
+
+## 10. Open questions
+
+None blocking. If a specific tafsir is wanted later, pick the work and read its publisher's terms
+first. A second hadith collection outside the six would need its own terms check.

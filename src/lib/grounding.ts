@@ -113,7 +113,9 @@ export interface SearchOptions {
   pool?: number;
 }
 
-const DEFAULT_LIMITS = { quran: 6, hadith: 8, pool: 40 };
+// Eight of each: enough that a verse matching one rare term but ranking low is still in front of
+// the model, and small enough that a grounded prompt stays around 1,500 tokens.
+const DEFAULT_LIMITS = { quran: 8, hadith: 8, pool: 40 };
 
 function rowToQuran(row: any): QuranSource {
   return {
@@ -152,10 +154,43 @@ export function ftsQuery(tokens: string[]): string {
   return [...terms].map((term) => `"${term}"*`).join(" OR ");
 }
 
+/**
+ * How much a term is worth, from how rare it is in the corpus: log((N + 1) / (df + 0.5)).
+ * Without this, a word like «حكم» drags in every verse containing «حكمة», and the verse that
+ * actually answers the question ranks below them. The count is taken from the index itself, so
+ * it measures what the prefix query will really match, not what the exact word appears as.
+ */
+export async function termWeights(env: Env, tokens: string[]): Promise<Map<string, number>> {
+  if (!tokens.length) return new Map();
+  const total = await corpusDocs(env);
+  const entries = await Promise.all(
+    tokens.map(async (token) => {
+      const row = await env.DB.prepare(`SELECT count(*) AS n FROM grounding_search WHERE grounding_search MATCH ?`)
+        .bind(ftsQuery([token]))
+        .first<{ n: number }>();
+      const df = Number(row?.n ?? 0);
+      return [token, Math.log((total + 1) / (df + 0.5))] as const;
+    }),
+  );
+  return new Map(entries);
+}
+
+/** Corpus size, read once per isolate: it only changes when the ingest runs. */
+let corpusDocsCache: number | null = null;
+async function corpusDocs(env: Env): Promise<number> {
+  if (corpusDocsCache !== null) return corpusDocsCache;
+  const row = await env.DB.prepare(
+    `SELECT (SELECT count(*) FROM grounding_quran) + (SELECT count(*) FROM grounding_hadith) AS n`,
+  ).first<{ n: number }>();
+  corpusDocsCache = Number(row?.n ?? 0);
+  return corpusDocsCache;
+}
+
 async function searchKind(
   env: Env,
   kind: "quran" | "hadith",
   tokens: string[],
+  weights: Map<string, number>,
   limit: number,
   pool: number,
 ): Promise<(QuranHit | HadithHit)[]> {
@@ -178,11 +213,12 @@ async function searchKind(
   const floor = Math.max(1, Math.ceil(tokens.length / 2) - 1);
   const scored = (candidates.results ?? [])
     .map((row) => {
-      const matched = tokens.filter((token) => tokenAlternatives(token).some((alt) => row.body.includes(alt))).length;
-      return { id: row.doc, matched, score: row.score };
+      const hits = tokens.filter((token) => tokenAlternatives(token).some((alt) => row.body.includes(alt)));
+      const weight = hits.reduce((sum, token) => sum + (weights.get(token) ?? 1), 0);
+      return { id: row.doc, matched: hits.length, weight, score: row.score };
     })
     .filter((row) => row.matched >= floor)
-    .sort((a, b) => b.matched - a.matched || a.score - b.score)
+    .sort((a, b) => b.weight - a.weight || a.score - b.score)
     .slice(0, limit);
   if (!scored.length) return [];
 
@@ -212,9 +248,10 @@ export async function searchGrounding(env: Env, question: string, options: Searc
   const tokens = queryTokens(question);
   if (!tokens.length) return { tokens, quran: [], hadith: [] };
   const limits = { ...DEFAULT_LIMITS, ...options };
+  const weights = await termWeights(env, tokens);
   const [quran, hadith] = await Promise.all([
-    searchKind(env, "quran", tokens, limits.quran, limits.pool),
-    searchKind(env, "hadith", tokens, limits.hadith, limits.pool),
+    searchKind(env, "quran", tokens, weights, limits.quran, limits.pool),
+    searchKind(env, "hadith", tokens, weights, limits.hadith, limits.pool),
   ]);
   return { tokens, quran: quran as QuranHit[], hadith: hadith as HadithHit[] };
 }
