@@ -41,9 +41,12 @@ npx wrangler deploy
 ## Deployed build
 
 The worker at https://ramadan-plus-backend.hmoo-al-king.workers.dev runs the code at
-commit **HEAD of main** as of 2026-12-11 09:19 EET, version id
-`692ee78e-bf5d-4c57-a0d6-1fa7e02ab079`. That build carries the Google sign-in 503, the
-all-or-nothing group invites, the trimmed message bodies, and a working assistant.
+commit **54a0421** (deployed 2026-12-11 09:25 EET, version id
+`713714a2-ac41-4b48-b3d6-df6761130864`). It carries the Google sign-in 503, the
+all-or-nothing group invites, the trimmed message bodies, a working assistant with a daily
+budget, per-user conversation memory and an answer cache. `schema/migrations/0002_assistant_cache.sql`
+is applied on that database; without it the assistant returns 500, so apply migrations before
+deploying code that needs them.
 
 Secrets on the service: `JWT_SECRET`, `GOOGLE_CLIENT_ID` (still the placeholder until an
 OAuth client exists), `GROQ_API_KEY` (the ARTEMIS Groq key, used with Ahmed's agreement on
