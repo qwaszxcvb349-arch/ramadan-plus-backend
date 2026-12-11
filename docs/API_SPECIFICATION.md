@@ -399,8 +399,29 @@ a server (messages, gifts, friend requests, group activity, group reminders).
 ## 10. AI assistant
 
 - `POST /assistant/ask` `{ "question": "ما حكم من نسي الصيام؟", "locale": "ar", "context": { "screen": "quran" } }`
-  → `200 { "answer": "...", "sources": [{ "title", "url" }], "confidence": "high"|"limited",
+  → `200 { "status": "grounded"|"declined", "answer": "...", "sources": [...], "credits": [...],
+  "confidence": "high"|"limited", "decline_reason": null|"no_source"|"unverified",
   "disclaimer_ar": "...", "request_id": "...", "cached": true|false, "context_turns": 0..6 }`.
+- `status` is the field the app branches on, and it is not the same thing as an error:
+  - `"grounded"`: `sources` is non-empty and every source is a verse or a hadith the server
+    copied out of its stored corpus. The model chose *which* one; it never wrote the text.
+  - `"declined"`: we had no source we could stand behind, so `answer` is a fixed Arabic sentence
+    saying so (`مفيش عندي مصدر موثوق للسؤال ده. جرّب تسأل صيغة تانية، أو اسأل عالم.`) and
+    `sources` is empty. **This is a correct answer, not a failure.** Render it as an answer, in
+    the same place and style as a grounded one, and do not show a retry button or an error icon.
+  - An HTTP error (`503 assistant_unavailable`, `429 rate_limited`, `400`) means something is
+    broken or the person is going too fast. That is the only case to show as a problem.
+  - `decline_reason` is diagnostic: `no_source` means retrieval found nothing at all (the model
+    was never called), `insufficient` means the retrieved sources did not answer the question,
+    and `unverified` means the model's answer did not survive the check. All three show the same
+    sentence, so the client may ignore the field.
+- A source is the same object the references endpoint returns (see section 10.1): `id`,
+  `reference_ar`, `text`, `credit`, and for a hadith `collection`, `number`, `grade`,
+  `attribution`, `explanation`. `text` must be rendered exactly as received. `credit` must be
+  rendered with the source: `credit.label` as the name and `credit.url` as the link.
+  `credits` repeats the distinct credits for the whole answer, for a single footer.
+- The verse and hadith text comes back vocalised exactly as the source published it. Do not strip
+  the diacritics, do not re-wrap it, and do not paraphrase it in the same block.
   The server remembers the conversation: up to the last 6 exchanges (about 1,500 characters of
   context) go back to the model with each question, so a follow-up like «وما الثاني؟» means
   something. `context_turns` says how many past exchanges were sent, so the app can show that
@@ -459,6 +480,15 @@ a server (messages, gifts, friend requests, group activity, group reminders).
   the source's explanation. It is never the answer.
 - `GET /references/<id>` (`q:<surah>:<ayah>` or `h:<hadeeth-id>`) → `200` with the same object,
   `404` when it is not stored.
+- Every source carries `credit: { "required": true, "label": "Tanzil Project", "url":
+  "https://tanzil.net", "notice": "..." }`. It is not decoration: both licences require the source
+  to be named, and Tanzil requires the link, wherever the text appears. The response also lists
+  the distinct `credits` for the whole result.
+- `reference_ar` is the reference as a person reads it: «سورة البقرة، الآية 183» or
+  «صحيح البخاري، حديث 1915».
+- Rate limit: 120 requests a minute per IP address, shared by both endpoints. Over that the
+  answer is `429` with `retry_after_seconds`. A person tapping through references will not reach
+  it; a script pulling the corpus will.
 
 ---
 

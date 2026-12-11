@@ -459,11 +459,13 @@ CREATE INDEX IF NOT EXISTS ix_notifications_user ON notifications(user_id, creat
 CREATE TABLE IF NOT EXISTS assistant_messages (
   id         TEXT PRIMARY KEY,
   user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  question   TEXT NOT NULL,
-  answer     TEXT NOT NULL,
-  sources    TEXT,
-  confidence TEXT,
-  created_at TEXT NOT NULL
+  question       TEXT NOT NULL,
+  answer         TEXT NOT NULL,
+  sources        TEXT,
+  confidence     TEXT,
+  status         TEXT NOT NULL DEFAULT 'grounded',
+  decline_reason TEXT,
+  created_at     TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_assistant_messages_user ON assistant_messages(user_id, created_at DESC);
 
@@ -476,12 +478,14 @@ CREATE TABLE IF NOT EXISTS rate_limits (
 
 -- Answers cached for context-free questions, so an identical question is not paid for twice.
 CREATE TABLE IF NOT EXISTS assistant_cache (
-  question_key TEXT PRIMARY KEY,
-  answer       TEXT NOT NULL,
-  sources      TEXT,
-  confidence   TEXT,
-  hits         INTEGER NOT NULL DEFAULT 0,
-  created_at   TEXT NOT NULL
+  question_key   TEXT PRIMARY KEY,
+  answer         TEXT NOT NULL,
+  sources        TEXT,
+  confidence     TEXT,
+  status         TEXT NOT NULL DEFAULT 'grounded',
+  decline_reason TEXT,
+  hits           INTEGER NOT NULL DEFAULT 0,
+  created_at     TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_assistant_cache_created ON assistant_cache(created_at DESC);
 

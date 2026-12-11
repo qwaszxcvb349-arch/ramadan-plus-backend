@@ -160,12 +160,32 @@ const google = await call("Google sign-in reports the missing configuration", "P
 });
 must("Google sign-in reports the missing configuration", google.error?.code === "google_sign_in_unavailable", google);
 
+// The references endpoint: public, no model, and every row carries the credit its licence
+// requires. This is the piece the app renders under an answer.
+const refs = await call(
+  "references are served with the credit their licence requires",
+  "GET",
+  "/references/search?q=" + encodeURIComponent("صيام المريض"),
+);
+must("references come back", Array.isArray(refs.quran) && refs.quran.length > 0, refs);
+const firstVerse = refs.quran[0];
+must("a verse carries its text", typeof firstVerse.text === "string" && firstVerse.text.length > 10, firstVerse);
+must("a verse carries a checkable reference", /الآية/.test(firstVerse.reference_ar ?? ""), firstVerse);
+must(
+  "a verse carries the credit, as a field and not a footnote",
+  firstVerse.credit?.required === true && firstVerse.credit.url === "https://tanzil.net" && firstVerse.credit.label === "Tanzil Project",
+  firstVerse,
+);
+must("the credits are listed at the top level too", Array.isArray(refs.credits) && refs.credits.length > 0, refs);
+const oneRef = await call("one reference by id", "GET", "/references/q:2:183");
+must("the stored text comes back", typeof oneRef.text === "string" && oneRef.text.length > 10, oneRef);
+
 // The assistant: with a model key configured it must answer; on a host with no key
 // (CONTRACT_ASSISTANT=unconfigured, e.g. a local dev worker without the secret) it must
 // refuse with the documented code and the Arabic text the app shows.
 const assistant = await call("the assistant answers a real question", "POST", "/assistant/ask", {
   token: A.token,
-  body: { question: "ما هي أفضل الأعمال في رمضان؟", locale: "ar" },
+  body: { question: "ما حكم صيام المريض في رمضان؟", locale: "ar" },
   expect: process.env.CONTRACT_ASSISTANT === "unconfigured" ? [503] : [200],
 });
 if (process.env.CONTRACT_ASSISTANT === "unconfigured") {
@@ -176,10 +196,28 @@ if (process.env.CONTRACT_ASSISTANT === "unconfigured") {
     assistant,
   );
 } else {
-  must("the assistant answers", typeof assistant.answer === "string" && assistant.answer.length >= 40, assistant);
+  must("the answer says whether it is grounded", ["grounded", "declined"].includes(assistant.status), assistant);
+  must("the assistant answers", typeof assistant.answer === "string" && assistant.answer.length >= 10, assistant);
   must("the assistant answers", /[\u0600-\u06FF]/.test(assistant.answer), assistant);
   must("the assistant answers", typeof assistant.disclaimer_ar === "string" && assistant.disclaimer_ar.length > 0, assistant);
   must("the assistant answers", assistant.request_id !== undefined, assistant);
+  if (assistant.status === "grounded") {
+    must("a grounded answer carries sources", Array.isArray(assistant.sources) && assistant.sources.length > 0, assistant);
+    for (const source of assistant.sources) {
+      must("every source carries its text", typeof source.text === "string" && source.text.length > 10, source);
+      must("every source carries a checkable reference", typeof source.reference_ar === "string" && source.reference_ar.length > 3, source);
+      must(
+        "every source carries the credit its licence requires",
+        source.credit?.required === true && typeof source.credit.url === "string" && source.credit.url.length > 0,
+        source,
+      );
+      if (source.type === "hadith") must("a hadith carries its grade", typeof source.grade === "string" && source.grade.length > 0, source);
+    }
+    must("the credits are listed at the top level", Array.isArray(assistant.credits) && assistant.credits.length > 0, assistant);
+  } else {
+    must("a decline is an answer, not an error", assistant.sources.length === 0 && assistant.decline_reason !== null, assistant);
+  }
+  console.log(`     status: ${assistant.status}, sources: ${assistant.sources.length}`);
   console.log(`     answer: ${assistant.answer.slice(0, 90).replace(/\s+/g, " ")}...`);
 }
 

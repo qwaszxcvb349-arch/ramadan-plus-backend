@@ -1,10 +1,9 @@
 # Assistant grounding: design and sources
 
-Status: step 1 is built and deployed. The corpus is in D1, retrieval is live at
-`GET /v1/references/search`, and the guard that refuses an invented hadith exists with tests
-around it. What is **not** built is the answer path: `/v1/assistant/ask` still answers without
-references, and nothing in this document is wired into it yet. Sections 4 and 5 are the part
-still to come.
+Status: built and deployed. The corpus is in D1, retrieval is live at
+`GET /v1/references/search`, and `/v1/assistant/ask` answers from the corpus through the guard:
+the model chooses which stored verse or hadith applies, the server copies the text, and an answer
+that cannot be verified is replaced by a decline.
 
 ## 1. What it has to guarantee
 
@@ -161,6 +160,33 @@ Two states, both Arabic, both server-owned:
 - Retrieved but the answer failed the guard: the same message. A person cannot tell, and should
   not, the difference between "we do not know" and "the model made something up".
 
+The decline goes back as `200` with `status: "declined"`, never as an error status, and the app
+renders it as an answer. The distinction the app must keep is decline (we have no source) versus
+`503` (something is broken) versus `429` (too many requests). Only the last two are problems.
+
+## 6a. Constraints on the client, and the field that carries the licence
+
+**No advertising anywhere near scripture.** Not beside a hadith, not beside a verse, not on the
+assistant answer, not on a references screen. HadeethEnc's terms require it, and an ad next to a
+hadith is the fastest way for this app to look cheap. The app spec has no ads today, so this is a
+constraint on anything added later: it has to be structurally impossible to place an ad slot in
+those screens, not a rule somebody remembers.
+
+**The credit is a field, not a footnote.** Every source object carries:
+
+```json
+"credit": { "required": true, "label": "Tanzil Project", "url": "https://tanzil.net", "notice": "..." }
+```
+
+and every answer and references response repeats the distinct ones in a top-level `credits`
+array. There is no shape in which a verse or a hadith reaches the client without it, and the
+contract check fails the build if one ever does. Rendering the text without `credit.label` and
+`credit.url` is a licence violation, not a design choice.
+
+**The text is not editable.** `text` arrives vocalised exactly as the source published it. The
+client renders it as received; it does not strip diacritics, re-wrap, or paraphrase it in the same
+block as the model's prose.
+
 ## 7. Cost
 
 Retrieval itself is free and local. The model prompt gets larger (a few ayat and hadith), so a
@@ -173,8 +199,11 @@ with them.
 1. **Done.** Corpus, ingest, licence notices stored with the text, no model involved.
 2. **Done.** `GET /v1/references/search` and `GET /v1/references/:id` return candidates and the
    stored text with their credit; proven against the deployed service.
-3. **Next.** The answer contract and the guard wired into `/assistant/ask`, with the
-   fabricated-hadith test failing loudly if the guard ever lets a quote through.
+3. **Done.** The answer contract and the guard are wired into `/assistant/ask`: retrieval, then
+   the model, then the guard, then the server copies the source text. When retrieval finds
+   nothing the model is never called at all, so a question we cannot answer costs nothing and
+   cannot come back as prose from memory. The fabricated-hadith test is in the suite and the
+   refusal is logged as `assistant_answer_refused`.
 4. **Next.** Attribution in the app: a source line under each answer, a licences screen naming
    Tanzil and HadeethEnc with their notices.
 

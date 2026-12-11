@@ -70,16 +70,31 @@ export function indexText(input: string): string {
   return normalised === stripped ? normalised : `${normalised} ${stripped}`;
 }
 
+/**
+ * The credit that travels with a text, as a field rather than a footnote. The licence says the
+ * source is named and linked wherever the text appears, so the object the client renders has no
+ * shape in which the text exists without it.
+ */
+export interface Credit {
+  required: true;
+  label: string;
+  url: string;
+  notice: string;
+}
+
 export interface QuranSource {
   type: "quran";
   id: string;
   surah: number;
   ayah: number;
   surah_name: string;
+  /** The reference as a person reads it: «سورة البقرة، الآية 183». */
+  reference_ar: string;
   text: string;
   source: string;
   source_url: string;
   notice: string;
+  credit: Credit;
 }
 
 export interface HadithSource {
@@ -89,11 +104,14 @@ export interface HadithSource {
   number: string;
   grade: string;
   attribution: string;
+  /** The reference as a person reads it: «صحيح البخاري، حديث 1915». */
+  reference_ar: string;
   text: string;
   explanation: string | null;
   source: string;
   source_url: string;
   notice: string;
+  credit: Credit;
 }
 
 export type GroundingSource = QuranSource | HadithSource;
@@ -117,21 +135,35 @@ export interface SearchOptions {
 // the model, and small enough that a grounded prompt stays around 1,500 tokens.
 const DEFAULT_LIMITS = { quran: 8, hadith: 8, pool: 40 };
 
+export function creditFor(source: { source: string; source_url: string; notice: string }): Credit {
+  return { required: true, label: source.source, url: source.source_url, notice: source.notice };
+}
+
 function rowToQuran(row: any): QuranSource {
+  const source = {
+    source: String(row.source),
+    source_url: String(row.source_url),
+    notice: String(row.notice),
+  };
   return {
     type: "quran",
     id: row.id,
     surah: Number(row.surah),
     ayah: Number(row.ayah),
     surah_name: String(row.surah_name ?? ""),
+    reference_ar: `سورة ${row.surah_name ?? ""}، الآية ${row.ayah}`,
     text: String(row.text),
-    source: String(row.source),
-    source_url: String(row.source_url),
-    notice: String(row.notice),
+    ...source,
+    credit: creditFor(source),
   };
 }
 
 function rowToHadith(row: any): HadithSource {
+  const source = {
+    source: String(row.source),
+    source_url: String(row.source_url),
+    notice: String(row.notice),
+  };
   return {
     type: "hadith",
     id: row.id,
@@ -139,11 +171,11 @@ function rowToHadith(row: any): HadithSource {
     number: String(row.number),
     grade: String(row.grade),
     attribution: String(row.attribution ?? ""),
+    reference_ar: `${row.collection}، حديث ${row.number}`,
     text: String(row.text),
     explanation: row.explanation ? String(row.explanation) : null,
-    source: String(row.source),
-    source_url: String(row.source_url),
-    notice: String(row.notice),
+    ...source,
+    credit: creditFor(source),
   };
 }
 

@@ -1,8 +1,18 @@
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { env, fetchMock } from "cloudflare:test";
 import { api, newUser } from "./helpers";
+import { QURAN_2_183, seedGrounding } from "./grounding-fixture";
 
-beforeAll(() => {
+/** What a model writes when it copies a verse out of the candidate list: no diacritics. */
+const QUOTE = "كتب عليكم الصيام كما كتب على الذين من قبلكم";
+const GROUNDED_REPLY = {
+  answer: `الصيام مكتوب على المسلمين، وقال الله تعالى: «${QUOTE}». والمسألة في المرض تفصيلها يحتاج سؤال عالم.`,
+  cites: ["q:2:183"],
+  insufficient: false,
+};
+
+beforeAll(async () => {
+  await seedGrounding();
   fetchMock.activate();
   fetchMock.disableNetConnect();
 });
@@ -11,21 +21,74 @@ afterEach(() => {
   fetchMock.assertNoPendingInterceptors();
 });
 
-describe("assistant", () => {
-  it("proxies the model call and never exposes the key to the client", async () => {
-    fetchMock
-      .get("https://api.groq.com")
-      .intercept({ path: "/openai/v1/chat/completions", method: "POST" })
-      .reply(200, {
-        choices: [{ message: { content: "الصيام ركن من أركان الإسلام، وتفاصيل الحالات الشخصية تحتاج سؤال عالم." } }],
-      });
+function stubModel(reply: unknown, onRequest?: (body: string) => void) {
+  fetchMock
+    .get("https://api.groq.com")
+    .intercept({
+      path: "/openai/v1/chat/completions",
+      method: "POST",
+      body: (b: string) => {
+        onRequest?.(String(b));
+        return true;
+      },
+    })
+    .reply(200, { choices: [{ message: { content: typeof reply === "string" ? reply : JSON.stringify(reply) } }] });
+}
 
+describe("assistant", () => {
+  it("answers from a stored source and carries its text and credit", async () => {
+    stubModel(GROUNDED_REPLY);
     const user = await newUser("أ");
-    const res = await api("/assistant/ask", { token: user.token, body: { question: "ما هو الصيام؟" } });
+    const res = await api("/assistant/ask", { token: user.token, body: { question: "ما حكم صيام المريض في رمضان؟" } });
     expect(res.status).toBe(200);
-    expect(res.body.answer).toContain("الصيام");
-    expect(res.body.disclaimer_ar).toBeTruthy();
+    expect(res.body.status).toBe("grounded");
+    expect(res.body.decline_reason).toBeNull();
+    expect(res.body.sources).toHaveLength(1);
+    const source = res.body.sources[0];
+    expect(source.id).toBe("q:2:183");
+    // The server copied this, the model did not write it.
+    expect(source.text).toBe(QURAN_2_183);
+    expect(source.reference_ar).toBe("سورة البقرة، الآية 183");
+    expect(source.credit.required).toBe(true);
+    expect(source.credit.url).toBe("https://tanzil.net");
+    expect(res.body.credits).toHaveLength(1);
     expect(JSON.stringify(res.body)).not.toContain("test-groq-key");
+  });
+
+  it("sends the retrieved sources to the model and nothing it could invent from", async () => {
+    let seen = "";
+    stubModel(GROUNDED_REPLY, (body) => {
+      seen = body;
+    });
+    const user = await newUser("أ");
+    await api("/assistant/ask", { token: user.token, body: { question: "ما حكم الصيام للمريض في رمضان؟" } });
+    expect(seen).toContain("q:2:183");
+    expect(seen).toContain("المصادر المتاحة");
+  });
+
+  it("refuses an answer the corpus does not support, and says so as a decline", async () => {
+    stubModel({
+      answer: "قال النبي ﷺ: «من قرأ سورة الإخلاص يوم الجمعة بنى الله له قصرا في الجنة» رواه البخاري.",
+      cites: ["q:2:183"],
+      insufficient: false,
+    });
+    const user = await newUser("أ");
+    const res = await api("/assistant/ask", { token: user.token, body: { question: "ما فضل الصيام في رمضان؟" } });
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe("declined");
+    expect(res.body.decline_reason).toBe("unverified");
+    expect(res.body.sources).toEqual([]);
+    expect(res.body.answer).toContain("مفيش عندي مصدر موثوق");
+  });
+
+  it("declines without calling the model when the corpus has nothing", async () => {
+    // No interceptor registered: a model call would fail the test, which is the point.
+    const user = await newUser("أ");
+    const res = await api("/assistant/ask", { token: user.token, body: { question: "كيف أبرمج تطبيق أندرويد بالكوتلن؟" } });
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe("declined");
+    expect(res.body.decline_reason).toBe("no_source");
+    expect(res.body.sources).toEqual([]);
   });
 
   it("returns 503, not a fake answer, when the provider fails", async () => {
@@ -35,7 +98,7 @@ describe("assistant", () => {
       .reply(500, { error: "upstream down" });
 
     const user = await newUser("أ");
-    const res = await api("/assistant/ask", { token: user.token, body: { question: "سؤال" } });
+    const res = await api("/assistant/ask", { token: user.token, body: { question: "ما حكم الصيام في السفر؟" } });
     expect(res.status).toBe(503);
     expect(res.body.error.code).toBe("assistant_unavailable");
     expect(res.body.error.message).toContain("المساعد الذكي مش متاح دلوقتي");
@@ -62,44 +125,29 @@ describe("assistant", () => {
   });
 
   it("sends the earlier exchange back to the model so a follow-up makes sense", async () => {
-    fetchMock
-      .get("https://api.groq.com")
-      .intercept({ path: "/openai/v1/chat/completions", method: "POST" })
-      .reply(200, { choices: [{ message: { content: "الأول: الصيام ركن، ويحتاج نية من الليل." } }] });
+    stubModel(GROUNDED_REPLY);
     const user = await newUser("أ");
     const first = await api("/assistant/ask", { token: user.token, body: { question: "ما أول ما يجب تعلمه عن الصيام؟" } });
     expect(first.status).toBe(200);
     expect(first.body.context_turns).toBe(0);
 
     let seen = "";
-    fetchMock
-      .get("https://api.groq.com")
-      .intercept({
-        path: "/openai/v1/chat/completions",
-        method: "POST",
-        body: (b: string) => {
-          seen = String(b);
-          return true;
-        },
-      })
-      .reply(200, { choices: [{ message: { content: "الثاني: والثاني هو ما ذكرناه." } }] });
-    const second = await api("/assistant/ask", { token: user.token, body: { question: "وما الثاني؟" } });
+    stubModel(GROUNDED_REPLY, (body) => {
+      seen = body;
+    });
+    const second = await api("/assistant/ask", { token: user.token, body: { question: "وما حكم الصيام في المرض؟" } });
     expect(second.status).toBe(200);
     expect(second.body.context_turns).toBe(1);
     // The previous question and answer must be in the prompt, or the follow-up is meaningless.
     expect(seen).toContain("ما أول ما يجب تعلمه عن الصيام؟");
-    expect(seen).toContain("الصيام ركن");
-    expect(seen).toContain("وما الثاني؟");
+    expect(seen).toContain("وما حكم الصيام في المرض؟");
   });
 
   it("does not pay twice for the same question in the same context", async () => {
-    fetchMock
-      .get("https://api.groq.com")
-      .intercept({ path: "/openai/v1/chat/completions", method: "POST" })
-      .reply(200, { choices: [{ message: { content: "الصيام في السفر له أحكام، والمسألة تحتاج سؤال عالم." } }] });
+    stubModel(GROUNDED_REPLY);
     const a = await newUser("أ");
     const b = await newUser("ب");
-    const question = "ما حكم الصيام في السفر؟";
+    const question = "ما حكم الصيام للمسافر؟";
     const one = await api("/assistant/ask", { token: a.token, body: { question } });
     expect(one.status).toBe(200);
     expect(one.body.cached).toBe(false);
@@ -108,5 +156,38 @@ describe("assistant", () => {
     expect(two.status).toBe(200);
     expect(two.body.cached).toBe(true);
     expect(two.body.answer).toBe(one.body.answer);
+    expect(two.body.status).toBe(one.body.status);
+    expect(two.body.credits).toEqual(one.body.credits);
+  });
+
+  it("never replays a stored answer that claims grounding without a source", async () => {
+    // A row from before grounding existed: status grounded, no sources. It must be re-answered,
+    // not served as if the text came from the corpus.
+    const { cacheKey } = await import("../src/routes/assistant");
+    const question = "ما حكم الصيام في رمضان للمسافر؟";
+    const key = await cacheKey(question, []);
+    await env.DB.prepare(
+      `INSERT OR REPLACE INTO assistant_cache (question_key, answer, sources, confidence, status, created_at)
+       VALUES (?, ?, '[]', 'high', 'grounded', ?)`,
+    )
+      .bind(key, "إجابة قديمة بلا مصدر", new Date().toISOString())
+      .run();
+    stubModel(GROUNDED_REPLY);
+    const user = await newUser("أ");
+    const res = await api("/assistant/ask", { token: user.token, body: { question } });
+    expect(res.status).toBe(200);
+    expect(res.body.cached).toBe(false);
+    expect(res.body.answer).not.toBe("إجابة قديمة بلا مصدر");
+    expect(res.body.sources.length).toBeGreaterThan(0);
+  });
+
+  it("keeps the decline in history as a decline, not as an error", async () => {
+    const user = await newUser("أ");
+    const res = await api("/assistant/ask", { token: user.token, body: { question: "كيف أتعلم قيادة السيارة؟" } });
+    expect(res.body.status).toBe("declined");
+    const history = await api("/assistant/history", { token: user.token });
+    expect(history.status).toBe(200);
+    expect(history.body.items[0].status).toBe("declined");
+    expect(history.body.items[0].decline_reason).toBe("no_source");
   });
 });

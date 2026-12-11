@@ -11,80 +11,16 @@ import {
   verifyGroundedAnswer,
 } from "../src/lib/grounding";
 import * as ingestNormalize from "../scripts/lib/normalize.mjs";
-
-/**
- * The corpus lives in D1 and is written by scripts/ingest-corpus.mjs. These tests load a few
- * real rows copied out of corpus/ so a retrieval result can be compared byte for byte with what
- * the source published.
- */
-
-const QURAN_2_183 = "يَٰٓأَيُّهَا ٱلَّذِينَ ءَامَنُوا۟ كُتِبَ عَلَيْكُمُ ٱلصِّيَامُ كَمَا كُتِبَ عَلَى ٱلَّذِينَ مِن قَبْلِكُمْ لَعَلَّكُمْ تَتَّقُونَ";
-
-const QURAN_2_184 = "أَيَّامًا مَّعْدُودَٰتٍ فَمَن كَانَ مِنكُم مَّرِيضًا أَوْ عَلَىٰ سَفَرٍ فَعِدَّةٌ مِّنْ أَيَّامٍ أُخَرَ وَعَلَى ٱلَّذِينَ يُطِيقُونَهُۥ فِدْيَةٌ طَعَامُ مِسْكِينٍ فَمَن تَطَوَّعَ خَيْرًا فَهُوَ خَيْرٌ لَّهُۥ وَأَن تَصُومُوا۟ خَيْرٌ لَّكُمْ إِن كُنتُمْ تَعْلَمُونَ";
-
-const HADITH_65272 = "عن البراء رضي الله عنه قال: \"كان أصحاب محمد صلى الله عليه وسلم إذا كان الرجل صائمًا فحضر الإفطار فنام قبل أن يفطر لم يأكل ليلته ولا يومه حتى يمسي، وإن قيس بن صِرْمة الأنصاري كان صائمًا، فلما حضر الإفطار أتى امرأته، فقال لها: أعندك طعام؟ قالت: لا، ولكن أنطلق فأطلب لك. وكان يومه يعمل، فغلبته عيناه، فجاءته امرأته، فلما رأته قالت: خيبة لك. فلما انتصف النهار غشي عليه، فذُكر ذلك للنبي صلى الله عليه وسلم فنزلت هذه الآية: {أحل لكم ليلة الصيام الرفث إلى نسائكم} [البقرة: 187] ففرحوا بها فرحًا شديدًا، ونزلت: {وكلوا واشربوا حتى يتبين لكم الخيط الأبيض من الخيط الأسود} [البقرة: 187]\".";
-
-const HADITH_65272_EXPLANATION = "كان الصحابة رضي الله عنهم في في أول ما افتُرِضَ الصيام إذا نام أحدهم قبل أن يُفطر، لا يأكل في هذه الليلة ولا في اليوم التالي إلى الغروب، وإن قيس بن صِرْمة الأنصاري رضي الله عنه كان صائمًا، فلما جاء وقت الإفطار سأل امرأته إن كان عندهم طعام، فأخبرته أنها لا طعام عندها، وقالت: ولكن أذهب فأحضر طعامًا، وكان يعمل في أرضه يومه كله، فغلبه النعاس فنام، فلما رأته امرأته نائمًا قالت له: خيبةً لك، أي خسرانًا، فأصبح صائمًا، ولما انتصف النهار أغمي عليه، فذُكر ذلك للنبي صلى الله عليه وسلم فنزلت هذه الآية: {أحل لكم ليلة الصيام الرفث إلى نسائكم} أي: أحل لكم الليلة التي تصبحون منها صائمين الرفث وهو الجماع، ولما صار الجماع هنا حلالا بعد أن كان حرامًا كان الأكل والشرب بطريق الأولى، فلذلك فرحوا بنزولها وفهموا منها الرخصة، ونزلت: {وكلوا واشربوا حتى يتبين لكم الخيط الأبيض من الخيط الأسود} أي كلوا واشربوا جميع الليل حتى يتبين لكم بياض الصبح من سواد الليل، فجاءت الرخصة بالأكل والجماع في ليلة الصيام بعد أن كان محرمًا.";
-
-const QURAN_FIXTURES = [
-  { id: "q:2:183", surah: 2, ayah: 183, surah_name: "البقرة", text: QURAN_2_183 },
-  { id: "q:2:184", surah: 2, ayah: 184, surah_name: "البقرة", text: QURAN_2_184 },
-];
-
-const HADITH_FIXTURES = [
-  {
-    id: "h:65272",
-    hadeeth_enc_id: "65272",
-    collection: "صحيح البخاري",
-    number: "1915",
-    grade: "صحيح",
-    attribution: "رواه البخاري",
-    text: HADITH_65272,
-    explanation: HADITH_65272_EXPLANATION,
-  },
-];
+import {
+  HADITH_65272,
+  HADITH_65272_EXPLANATION,
+  QURAN_2_183,
+  QURAN_2_184,
+  seedGrounding,
+} from "./grounding-fixture";
 
 beforeAll(async () => {
-  await env.DB.prepare("DELETE FROM grounding_search").run();
-  await env.DB.prepare("DELETE FROM grounding_quran").run();
-  await env.DB.prepare("DELETE FROM grounding_hadith").run();
-
-  for (const ayah of QURAN_FIXTURES) {
-    await env.DB.prepare(
-      `INSERT INTO grounding_quran (id, surah, ayah, surah_name, text, search_text, source, source_url, notice)
-       VALUES (?, ?, ?, ?, ?, ?, 'Tanzil Project', 'https://tanzil.net', ?)`,
-    )
-      .bind(ayah.id, ayah.surah, ayah.ayah, ayah.surah_name, ayah.text, indexText(ayah.text), QURAN_NOTICE)
-      .run();
-    await env.DB.prepare("INSERT INTO grounding_search (doc, kind, body) VALUES (?, 'quran', ?)")
-      .bind(ayah.id, indexText(ayah.text))
-      .run();
-  }
-
-  for (const hadith of HADITH_FIXTURES) {
-    const body = indexText(`${hadith.text} ${hadith.explanation}`);
-    await env.DB.prepare(
-      `INSERT INTO grounding_hadith (id, hadeeth_enc_id, collection, number, grade, attribution, text, explanation,
-                                     search_text, reference, source, source_url, notice)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'HadeethEnc.com', 'https://hadeethenc.com', ?)`,
-    )
-      .bind(
-        hadith.id,
-        hadith.hadeeth_enc_id,
-        hadith.collection,
-        hadith.number,
-        hadith.grade,
-        hadith.attribution,
-        hadith.text,
-        hadith.explanation,
-        body,
-        HADITH_NOTICE,
-      )
-      .run();
-    await env.DB.prepare("INSERT INTO grounding_search (doc, kind, body) VALUES (?, 'hadith', ?)")
-      .bind(hadith.id, body)
-      .run();
-  }
+  await seedGrounding();
 });
 
 describe("normalisation", () => {
@@ -125,6 +61,14 @@ describe("retrieval", () => {
     expect(hit!.collection).toBe("صحيح البخاري");
     expect(hit!.number).toBe("1915");
     expect(hit!.notice).toBe(HADITH_NOTICE);
+    expect(hit!.reference_ar).toBe("صحيح البخاري، حديث 1915");
+    // The licence lives in a field the client cannot omit: it is not a footnote in prose.
+    expect(hit!.credit).toEqual({
+      required: true,
+      label: "HadeethEnc.com",
+      url: "https://hadeethenc.com",
+      notice: HADITH_NOTICE,
+    });
   });
 
   it("returns nothing at all when the corpus has nothing on the subject", async () => {
@@ -144,8 +88,10 @@ describe("GET /v1/references/search", () => {
     expect(ayah.text).toBe(QURAN_2_184);
     expect(ayah.surah_name).toBe("البقرة");
     expect(ayah.source_url).toBe("https://tanzil.net");
-    expect(body.notices.quran).toContain("tanzil.net");
-    expect(body.notices.hadith).toContain("HadeethEnc.com");
+    expect(ayah.reference_ar).toBe("سورة البقرة، الآية 184");
+    expect(ayah.credit).toEqual({ required: true, label: "Tanzil Project", url: "https://tanzil.net", notice: QURAN_NOTICE });
+    expect(body.credits.length).toBeGreaterThan(0);
+    expect(body.credits[0].required).toBe(true);
   });
 
   it("refuses an empty question", async () => {
@@ -158,6 +104,37 @@ describe("GET /v1/references/search", () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as any;
     expect(body.text).toBe(QURAN_2_183);
+  });
+
+  it("stops a script pulling the corpus through the search endpoint, per IP", async () => {
+    const ip = "203.0.113.77";
+    const windowSeconds = 60;
+    // The counter is per fixed window; seed it near the limit rather than firing 120 requests,
+    // and wait out a window that is about to roll over so the test cannot straddle two of them.
+    const elapsed = (Date.now() / 1000) % windowSeconds;
+    if (elapsed > 50) await new Promise((r) => setTimeout(r, (windowSeconds - elapsed + 1) * 1000));
+    const windowStart = Math.floor(Date.now() / 1000 / windowSeconds) * windowSeconds;
+    await env.DB.prepare(
+      `INSERT INTO rate_limits (key, window_start, count) VALUES (?, ?, 119)
+       ON CONFLICT(key, window_start) DO UPDATE SET count = 119`,
+    )
+      .bind(`references-ip:${ip}`, windowStart)
+      .run();
+
+    const statuses: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      const res = await SELF.fetch("https://example.com/v1/references/search?q=" + encodeURIComponent("صيام"), {
+        headers: { "cf-connecting-ip": ip },
+      });
+      statuses.push(res.status);
+    }
+    expect(statuses).toEqual([200, 429, 429]);
+
+    // A different address is unaffected.
+    const other = await SELF.fetch("https://example.com/v1/references/search?q=" + encodeURIComponent("صيام"), {
+      headers: { "cf-connecting-ip": "203.0.113.78" },
+    });
+    expect(other.status).toBe(200);
   });
 
   it("404s for a reference that is not stored", async () => {

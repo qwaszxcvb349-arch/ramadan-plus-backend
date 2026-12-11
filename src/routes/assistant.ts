@@ -5,31 +5,51 @@ import { auth, requireAuth } from "../lib/auth";
 import { ApiError, errors, nowIso, parseJson } from "../lib/http";
 import { newId } from "../lib/ids";
 import { enforceRateLimit } from "../lib/ratelimit";
+import {
+  type Credit,
+  type GroundingSource,
+  normalizeArabic,
+  searchGrounding,
+  verifyGroundedAnswer,
+} from "../lib/grounding";
 
 const assistant = new Hono<App>();
 
 const SYSTEM_PROMPT = `أنت مساعد تطبيق «رمضان بلس». قواعدك غير القابلة للتجاوز:
 1. أجب بالعربية الفصحى المبسطة، بإيجاز ووضوح.
-2. لا تصدر فتوى، ولا تحكم حكمًا شرعيًا على مسألة شخصية. اشرح ما هو معروف عند أهل العلم، وانسب الأقوال لأصحابها بوصف عام، وقل بوضوح إن المسألة تحتاج سؤال عالم متخصص.
-3. لا تنسب حديثًا إلى النبي ﷺ إلا إذا كنت متأكدًا من نصه وتخريجه، وإلا قل إنك لا تستطيع تأكيد التخريج ولا تذكره كنص.
-4. لا تخترع أرقامًا أو نصوصًا قرآنية. إن لم تكن متأكدًا من الآية فقل ذلك.
-5. إن سُئلت عن حالة صحية أو نفسية خطيرة، وجّه إلى طبيب أو مختص، ولا تعطِ تشخيصًا.
-6. لا تطلب من المستخدم أي بيانات شخصية، ولا تعطه وعودًا دينية مؤكدة عن قبول العمل.
-7. إن كان السؤال خارج نطاق رمضان والعبادة، أجب بإيجاز وقل إن تخصصك رمضان.
-8. لا تكتب عبارات ثقة زائفة. عند الشك قل: «الله أعلم، وهذه المسألة تحتاج سؤال عالم».`;
-
-interface AskResult {
-  answer: string;
-  sources: { title: string; url: string }[];
-  confidence: "high" | "limited";
-  disclaimer_ar: string;
-}
+2. مع السؤال قائمة مصادر مرقّمة. لا تستشهد إلا بمعرّفات موجودة في القائمة، ولا تخترع معرّفًا ولا رقمًا.
+3. لا تكتب نص آية ولا نص حديث من عندك. إن اقتبست شيئًا فانقله حرفيًا من نص المصدر المعطى، بين «...».
+4. إن لم تجد في القائمة ما يجيب السؤال، اجعل insufficient=true، ولا تستشهد بشيء، وقل بصراحة إنك لم تجد مصدرًا موثوقًا.
+5. لا تصدر فتوى، ولا تحكم حكمًا شرعيًا على مسألة شخصية. اشرح ما هو معروف عند أهل العلم، وانسب الأقوال لأصحابها بوصف عام، وقل بوضوح إن المسألة تحتاج سؤال عالم متخصص.
+6. إن سُئلت عن حالة صحية أو نفسية خطيرة، وجّه إلى طبيب أو مختص، ولا تعطِ تشخيصًا.
+7. لا تطلب من المستخدم أي بيانات شخصية، ولا تعطه وعودًا دينية مؤكدة عن قبول العمل.
+8. لا تكتب عبارات ثقة زائفة. عند الشك قل: «الله أعلم، وهذه المسألة تحتاج سؤال عالم».
+9. أخرج JSON فقط، بلا أي نص قبله أو بعده، بهذا الشكل بالضبط:
+{"answer": "الإجابة بالعربية", "cites": ["q:2:183"], "insufficient": false}`;
 
 // The app shows these strings as-is, so each state says something true about itself.
 const MSG_NOT_CONFIGURED =
   "المساعد الذكي مش متاح دلوقتي\nلسه بيتفعّل، ومش مشكلة في تليفونك. جرّب تاني بعدين.";
 const MSG_DAILY_CAP = "المساعد الذكي مش متاح دلوقتي\nوصلنا للحد اليومي. جرّب تاني بكرة.";
 const MSG_PROVIDER_DOWN = "المساعد الذكي مش متاح دلوقتي\nفي مشكلة مؤقتة عندنا. جرّب تاني بعدين.";
+
+/**
+ * A decline is not an error: it is the correct answer when we have no source. It comes back as
+ * 200 with status "declined", so the app can tell "we do not know" apart from "something broke".
+ */
+const DECLINE_MESSAGE =
+  "مفيش عندي مصدر موثوق للسؤال ده. جرّب تسأل صيغة تانية، أو اسأل عالم.";
+const DISCLAIMER = "هذه إجابة إرشادية وليست فتوى. المسائل الشخصية تحتاج سؤال عالم متخصص.";
+
+export interface AnswerPayload {
+  status: "grounded" | "declined";
+  answer: string;
+  sources: GroundingSource[];
+  credits: Credit[];
+  confidence: "high" | "limited";
+  decline_reason: "no_source" | "insufficient" | "unverified" | null;
+  disclaimer_ar: string;
+}
 
 /**
  * One budget for the whole service, not per user: the model key is shared with another
@@ -85,17 +105,9 @@ export async function loadHistory(env: any, userId: string): Promise<Turn[]> {
   return turns;
 }
 
-/** Arabic diacritics and tatweel carry no meaning for matching, so they are stripped. */
+/** Kept for the cache key and for callers that imported it: one normaliser, in grounding. */
 export function normalizeQuestion(question: string): string {
-  return question
-    .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
-    .replace(/[\u0622\u0623\u0625\u0671]/g, "\u0627")
-    .replace(/\u0649/g, "\u064A")
-    .replace(/\u0629/g, "\u0647")
-    .replace(/[^\p{L}\p{N} ]/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .toLowerCase();
+  return normalizeArabic(question);
 }
 
 async function sha256Hex(text: string): Promise<string> {
@@ -113,36 +125,87 @@ export async function cacheKey(question: string, history: Turn[]): Promise<strin
   return sha256Hex(`${normalizeQuestion(question)}\u0002${context}`);
 }
 
-async function readCache(env: any, key: string): Promise<AskResult | null> {
+function creditsOf(sources: GroundingSource[]): Credit[] {
+  const seen = new Map<string, Credit>();
+  for (const source of sources) seen.set(`${source.credit.label}|${source.credit.url}`, source.credit);
+  return [...seen.values()];
+}
+
+function decline(reason: "no_source" | "insufficient" | "unverified"): AnswerPayload {
+  return {
+    status: "declined",
+    answer: DECLINE_MESSAGE,
+    sources: [],
+    credits: [],
+    confidence: "limited",
+    decline_reason: reason,
+    disclaimer_ar: DISCLAIMER,
+  };
+}
+
+async function readCache(env: any, key: string): Promise<AnswerPayload | null> {
   const row = await env.DB.prepare(
-    `SELECT answer, sources, confidence, created_at FROM assistant_cache WHERE question_key = ?`,
+    `SELECT answer, sources, confidence, status, decline_reason, created_at FROM assistant_cache WHERE question_key = ?`,
   )
     .bind(key)
     .first();
   if (!row) return null;
   const ageDays = (Date.now() - Date.parse(row.created_at)) / 86400000;
   if (!Number.isFinite(ageDays) || ageDays > CACHE_TTL_DAYS) return null;
+  const sources: GroundingSource[] = JSON.parse(row.sources ?? "[]");
+  // "Grounded" means the server copied a source into the answer. A row that claims otherwise is a
+  // leftover from before grounding existed: treat it as a miss and answer it properly instead of
+  // replaying an answer with no reference.
+  if (row.status === "grounded" && !sources.length) return null;
   await env.DB.prepare(`UPDATE assistant_cache SET hits = hits + 1 WHERE question_key = ?`).bind(key).run();
   return {
+    status: row.status === "grounded" ? "grounded" : "declined",
     answer: row.answer,
-    sources: JSON.parse(row.sources ?? "[]"),
+    sources,
+    credits: creditsOf(sources),
     confidence: row.confidence === "limited" ? "limited" : "high",
-    disclaimer_ar: "هذه إجابة إرشادية وليست فتوى. المسائل الشخصية تحتاج سؤال عالم متخصص.",
+    decline_reason: (row.decline_reason as AnswerPayload["decline_reason"]) ?? null,
+    disclaimer_ar: DISCLAIMER,
   };
 }
 
-async function writeCache(env: any, key: string, result: AskResult): Promise<void> {
+async function writeCache(env: any, key: string, result: AnswerPayload): Promise<void> {
   await env.DB.prepare(
-    `INSERT INTO assistant_cache (question_key, answer, sources, confidence, created_at) VALUES (?, ?, ?, ?, ?)
+    `INSERT INTO assistant_cache (question_key, answer, sources, confidence, status, decline_reason, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(question_key) DO NOTHING`,
   )
-    .bind(key, result.answer, JSON.stringify(result.sources), result.confidence, nowIso())
+    .bind(
+      key,
+      result.answer,
+      JSON.stringify(result.sources),
+      result.confidence,
+      result.status,
+      result.decline_reason,
+      nowIso(),
+    )
     .run();
 }
 
-async function callModel(env: any, question: string, history: Turn[] = []): Promise<AskResult> {
+/** The model gets the question, the recent conversation, and the retrieved sources. Nothing else. */
+function candidateBlock(sources: GroundingSource[]): string {
+  return sources
+    .map((source) => {
+      const grade = source.type === "hadith" ? `، ${source.grade}` : "";
+      return `- ${source.id} (${source.reference_ar}${grade}): ${source.text}`;
+    })
+    .join("\n");
+}
+
+async function callModel(
+  env: any,
+  question: string,
+  history: Turn[],
+  candidates: GroundingSource[],
+): Promise<unknown> {
   const baseUrl = env.GROQ_BASE_URL ?? "https://api.groq.com/openai/v1";
   if (!env.GROQ_API_KEY) throw new ApiError("assistant_unavailable", 503, MSG_NOT_CONFIGURED);
+  const userContent = `السؤال: ${question}\n\nالمصادر المتاحة:\n${candidateBlock(candidates)}`;
   const res = await fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
     headers: {
@@ -151,7 +214,7 @@ async function callModel(env: any, question: string, history: Turn[] = []): Prom
     },
     body: JSON.stringify({
       model: env.ASSISTANT_MODEL ?? "qwen/qwen3.8-27b",
-      temperature: 0.3,
+      temperature: 0.2,
       max_tokens: 700,
       messages: [
         { role: "system", content: SYSTEM_PROMPT },
@@ -159,21 +222,83 @@ async function callModel(env: any, question: string, history: Turn[] = []): Prom
           { role: "user", content: t.question },
           { role: "assistant", content: t.answer },
         ]),
-        { role: "user", content: question },
+        { role: "user", content: userContent },
       ],
     }),
   });
   if (!res.ok) throw new ApiError("assistant_unavailable", 503, MSG_PROVIDER_DOWN);
   const body = (await res.json()) as any;
-  const answer = body?.choices?.[0]?.message?.content?.trim();
-  if (!answer) throw new ApiError("assistant_unavailable", 503, MSG_PROVIDER_DOWN);
-  const limited = /عالم|لا أستطيع|الله أعلم|لست متأكد/.test(answer);
+  const content = body?.choices?.[0]?.message?.content;
+  if (!content) throw new ApiError("assistant_unavailable", 503, MSG_PROVIDER_DOWN);
+  return parseModelJson(String(content));
+}
+
+/** Models wrap JSON in prose or fences often enough that this has to be forgiving about that. */
+export function parseModelJson(raw: string): unknown {
+  const cleaned = raw.replace(/```(?:json)?/gi, "").trim();
+  const start = cleaned.indexOf("{");
+  const end = cleaned.lastIndexOf("}");
+  if (start < 0 || end <= start) return null;
+  try {
+    return JSON.parse(cleaned.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Retrieval, then the model, then the guard. The order matters: when the corpus has nothing to
+ * offer, the model is never called, so a question we cannot answer costs nothing and cannot
+ * come back as prose from memory.
+ */
+export async function answerQuestion(env: any, question: string, history: Turn[]): Promise<AnswerPayload> {
+  const found = await searchGrounding(env, question);
+  const candidates: GroundingSource[] = [...found.quran, ...found.hadith];
+  if (!candidates.length) return decline("no_source");
+
+  const raw = await callModel(env, question, history, candidates);
+  const outcome = await verifyGroundedAnswer(env, raw, { candidates: candidates.map((c) => c.id) });
+  if (!outcome.ok) {
+    console.warn(
+      JSON.stringify({ event: "assistant_answer_refused", reason: outcome.reason, detail: outcome.detail ?? null }),
+    );
+    return decline("unverified");
+  }
+  // The model had candidates and said none of them answer the question. That is a decline, but a
+  // different one from "retrieval found nothing", and the difference is worth keeping in the log.
+  if (!outcome.sources.length) return decline("insufficient");
+
+  const limited = /عالم|لا أستطيع|الله أعلم|لست متأكد/.test(outcome.answer);
   return {
-    answer,
-    sources: [],
+    status: "grounded",
+    answer: outcome.answer,
+    sources: outcome.sources,
+    credits: creditsOf(outcome.sources),
     confidence: limited ? "limited" : "high",
-    disclaimer_ar: "هذه إجابة إرشادية وليست فتوى. المسائل الشخصية تحتاج سؤال عالم متخصص.",
+    decline_reason: null,
+    disclaimer_ar: DISCLAIMER,
   };
+}
+
+async function record(env: any, userId: string, question: string, result: AnswerPayload): Promise<string> {
+  const requestId = newId();
+  await env.DB.prepare(
+    `INSERT INTO assistant_messages (id, user_id, question, answer, sources, confidence, status, decline_reason, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  )
+    .bind(
+      requestId,
+      userId,
+      question,
+      result.answer,
+      JSON.stringify(result.sources),
+      result.confidence,
+      result.status,
+      result.decline_reason,
+      nowIso(),
+    )
+    .run();
+  return requestId;
 }
 
 assistant.post("/assistant/ask", requireAuth, async (c) => {
@@ -193,15 +318,9 @@ assistant.post("/assistant/ask", requireAuth, async (c) => {
   const history = await loadHistory(c.env, user.id);
   const key = await cacheKey(body.question, history);
   const cached = await readCache(c.env, key);
-  const result = cached ?? (await callModel(c.env, body.question, history));
+  const result = cached ?? (await answerQuestion(c.env, body.question, history));
   if (!cached) await writeCache(c.env, key, result);
-  const requestId = newId();
-  await c.env.DB.prepare(
-    `INSERT INTO assistant_messages (id, user_id, question, answer, sources, confidence, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-  )
-    .bind(requestId, user.id, body.question, result.answer, JSON.stringify(result.sources), result.confidence, nowIso())
-    .run();
+  const requestId = await record(c.env, user.id, body.question, result);
   return c.json({ ...result, request_id: requestId, cached: Boolean(cached), context_turns: history.length });
 });
 
@@ -214,19 +333,29 @@ assistant.post("/assistant/ask/stream", requireAuth, async (c) => {
   const history = await loadHistory(c.env, user.id);
   const key = await cacheKey(body.question, history);
   const cached = await readCache(c.env, key);
-  const result = cached ?? (await callModel(c.env, body.question, history));
+  const result = cached ?? (await answerQuestion(c.env, body.question, history));
   if (!cached) await writeCache(c.env, key, result);
+  const requestId = await record(c.env, user.id, body.question, result);
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
     start(controller) {
-      const words = result.answer.split(/(\s+)/);
-      for (const word of words) {
+      for (const word of result.answer.split(/(\s+)/)) {
         controller.enqueue(encoder.encode(`data: ${JSON.stringify({ delta: word })}\n\n`));
       }
       controller.enqueue(
         encoder.encode(
-          `data: ${JSON.stringify({ done: true, sources: result.sources, confidence: result.confidence, disclaimer_ar: result.disclaimer_ar })}\n\n`,
+          `data: ${JSON.stringify({
+            done: true,
+            status: result.status,
+            sources: result.sources,
+            credits: result.credits,
+            confidence: result.confidence,
+            decline_reason: result.decline_reason,
+            disclaimer_ar: result.disclaimer_ar,
+            request_id: requestId,
+            cached: Boolean(cached),
+          })}\n\n`,
         ),
       );
       controller.close();
@@ -244,13 +373,24 @@ assistant.post("/assistant/ask/stream", requireAuth, async (c) => {
 assistant.get("/assistant/history", requireAuth, async (c) => {
   const { user } = auth(c);
   const rows = await c.env.DB.prepare(
-    `SELECT id, question, answer, sources, confidence, created_at FROM assistant_messages
-      WHERE user_id = ? ORDER BY created_at DESC LIMIT 50`,
+    `SELECT id, question, answer, sources, confidence, status, decline_reason, created_at
+       FROM assistant_messages WHERE user_id = ? ORDER BY created_at DESC LIMIT 50`,
   )
     .bind(user.id)
     .all<any>();
   return c.json({
-    items: rows.results.map((r: any) => ({ ...r, sources: JSON.parse(r.sources ?? "[]") })),
+    items: rows.results.map((r: any) => {
+      const sources = JSON.parse(r.sources ?? "[]");
+      // Same invariant as the cache: an answer with no source is not a grounded answer, even if
+      // it was stored before grounding existed.
+      const grounded = r.status === "grounded" && sources.length > 0;
+      return {
+        ...r,
+        sources,
+        status: grounded ? "grounded" : "declined",
+        decline_reason: grounded ? null : (r.decline_reason ?? "legacy_ungrounded"),
+      };
+    }),
     next_cursor: null,
   });
 });

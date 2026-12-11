@@ -2,7 +2,7 @@
 
 Command: `npm test` (vitest with `@cloudflare/vitest-pool-workers`).
 Runtime: the real Workers runtime (workerd) with a real D1 database. Not mocks, not Node.
-Result at the time of writing: **74 passed, 0 failed** (10 files).
+Result at the time of writing: **79 passed, 0 failed** (10 files).
 
 | file | covers |
 |---|---|
@@ -12,9 +12,9 @@ Result at the time of writing: **74 passed, 0 failed** (10 files).
 | `tests/worship.test.ts` (8) | 30 stable deeds per day, single credit per deed, extra-deed swap, Fajr once per day + streak, future date refused, Quran progress last-write-wins, khatma completion issues a certificate, gifts only between friends |
 | `tests/points.test.ts` (4) | award table, level thresholds, accumulation with transaction log, khatma bonus once per plan |
 | `tests/deeds.test.ts` (5) | 45 deeds, 30 per day, deterministic, all 45 covered in 3 days, different per user |
-| `tests/assistant.test.ts` (2) | model proxied, key never returned to the client, provider failure returns 503 instead of a fake answer |
+| `tests/assistant.test.ts` (9) | a grounded answer carries the stored text and its credit; the retrieved sources are in the prompt; a fabricated hadith is refused and comes back as a decline; nothing retrieved means no model call at all; provider failure returns 503, not a fake answer; the daily cap; memory across a follow-up; the cache; a decline is stored in history as a decline |
 | `tests/groups.test.ts` (2) | inviting a stranger is refused with 403 and creates nothing; a second pending invite and an invite to an existing member are both 409 |
-| `tests/grounding.test.ts` (19) | the worker and the ingest script normalise identically; retrieval finds the fasting ayat for a question about fasting while ill and returns the stored text byte for byte with its grade and credit; an unrelated question returns nothing at all; the references endpoint carries the Tanzil and HadeethEnc notices; **a fabricated hadith with a real reference is refused** (`quote_not_in_corpus`), as are an unknown id, an id retrieval never offered, an answer with no citations and a malformed answer; a grounded answer passes and its source text is the corpus's own |
+| `tests/grounding.test.ts` (20) | the worker and the ingest script normalise identically; retrieval finds the fasting ayat for a question about fasting while ill and returns the stored text byte for byte with its grade and credit; an unrelated question returns nothing at all; the references endpoint carries the Tanzil and HadeethEnc notices; **a fabricated hadith with a real reference is refused** (`quote_not_in_corpus`), as are an unknown id, an id retrieval never offered, an answer with no citations and a malformed answer; a grounded answer passes and its source text is the corpus's own; the per-IP limit on the references endpoints |
 | `tests/realtime.test.ts` (2) | WebSocket upgrade refused without a valid token; a message sent over REST reaches the other member's open socket as `message.new` |
 
 ## Live checks against the deployed service
@@ -34,6 +34,20 @@ Run against the same host on 2026-12-11, after the corpus was ingested:
   `q:2:185` (شهر رمضان ... فمن كان مريضا), top hadith `h:65517` (صحيح البخاري 1969).
 - `GET /v1/references/search?q=كيف أبرمج تطبيق أندرويد بالكوتلن` → 200, `{"quran":0,"hadith":0}`.
 - `GET /v1/references/q:2:183` → 200, text length 129, `source: "Tanzil Project"`, notice present.
+
+And the answer path, same host, 2026-12-11:
+
+- `POST /v1/assistant/ask` «ما حكم صيام المريض في رمضان؟» → 200, `status: "grounded"`, three
+  sources (2:183, 2:184, 2:185), each with the Tanzil credit and the verse text verbatim; a repeat
+  of the same question came back `cached: true` with the sources intact.
+- «ما أجر من صام رمضان إيمانا واحتسابا؟» → 200, grounded on `h:4196` (صحيح البخاري 38, صحيح),
+  credit HadeethEnc.com.
+- «ما حكم صيام المسافر في رمضان؟» → 200, grounded on 2:185.
+- «كيف أتعلم البرمجة من الصفر؟» → 200, `status: "declined"`, `decline_reason: "no_source"`, no
+  model call, empty sources.
+- «ما حكم من أفطر ناسيا في رمضان؟» → 200, declined: the hadith that answers it (Bukhari 1933)
+  is in the corpus but the wording «ناسيا» does not match «نسي», so retrieval never offered it.
+  That is the lexical-ranking limit in the design doc, and a decline is the correct outcome.
 
 Note: storage isolation is off in `vitest.config.ts` because a Durable Object socket outlives a test and cannot be snapshotted. The suite is written to tolerate shared storage (unique ids per test, idempotent schema).
 
