@@ -36,14 +36,17 @@ describe("daily deeds", () => {
 describe("Fajr records", () => {
   it("records one day once, awards 25 points, and reports a streak", async () => {
     const user = await newUser("أ");
-    const first = await api("/fajr/records", { token: user.token, body: { date: "2026-12-10" } });
+    // Two consecutive past days, computed so the test cannot collide with a hardcoded date.
+    const day = (offset: number) => new Date(Date.now() - offset * 86400000).toISOString().slice(0, 10);
+    const yesterday = day(1);
+    const dayBefore = day(2);
+    const first = await api("/fajr/records", { token: user.token, body: { date: dayBefore } });
     expect(first.status).toBe(201);
     expect(first.body.points_awarded).toBe(25);
-    const again = await api("/fajr/records", { token: user.token, body: { date: "2026-12-10" } });
+    const again = await api("/fajr/records", { token: user.token, body: { date: dayBefore } });
     expect(again.body.duplicate).toBe(true);
     expect(again.body.points_awarded).toBe(0);
 
-    const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
     await api("/fajr/records", { token: user.token, body: { date: yesterday } });
     const summary = await api("/fajr/summary", { token: user.token });
     expect(summary.body.total_days).toBeGreaterThanOrEqual(2);

@@ -27,7 +27,10 @@ interface AskResult {
 
 async function callModel(env: any, question: string): Promise<AskResult> {
   const baseUrl = env.GROQ_BASE_URL ?? "https://api.groq.com/openai/v1";
-  if (!env.GROQ_API_KEY) throw new ApiError("assistant_unavailable", 503, "Assistant is not configured.");
+  if (!env.GROQ_API_KEY) {
+    // The app shows this text as-is, so it is written for the person reading it, not for us.
+    throw new ApiError("assistant_unavailable", 503, "المساعد الذكي مش متاح دلوقتي\nلسه بيتفعّل، ومش مشكلة في تليفونك. جرّب تاني بعدين.");
+  }
   const res = await fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
     headers: {
@@ -44,10 +47,10 @@ async function callModel(env: any, question: string): Promise<AskResult> {
       ],
     }),
   });
-  if (!res.ok) throw new ApiError("assistant_unavailable", 503, "Assistant provider failed.");
+  if (!res.ok) throw new ApiError("assistant_unavailable", 503, "المساعد الذكي مش متاح دلوقتي\nلسه بيتفعّل، ومش مشكلة في تليفونك. جرّب تاني بعدين.");
   const body = (await res.json()) as any;
   const answer = body?.choices?.[0]?.message?.content?.trim();
-  if (!answer) throw new ApiError("assistant_unavailable", 503, "Assistant returned nothing.");
+  if (!answer) throw new ApiError("assistant_unavailable", 503, "المساعد الذكي مش متاح دلوقتي\nلسه بيتفعّل، ومش مشكلة في تليفونك. جرّب تاني بعدين.");
   const limited = /عالم|لا أستطيع|الله أعلم|لست متأكد/.test(answer);
   return {
     answer,

@@ -38,5 +38,7 @@ describe("assistant", () => {
     const res = await api("/assistant/ask", { token: user.token, body: { question: "سؤال" } });
     expect(res.status).toBe(503);
     expect(res.body.error.code).toBe("assistant_unavailable");
+    expect(res.body.error.message).toContain("المساعد الذكي مش متاح دلوقتي");
+    expect(res.body.error.message).toContain("جرّب تاني بعدين");
   });
 });

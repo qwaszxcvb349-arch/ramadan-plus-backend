@@ -45,7 +45,7 @@ Error codes used by v1:
 | `rate_limited` | 429 | `retry_after_seconds` sits inside the `error` object: `{"error":{"code":"rate_limited","message":"Too many requests.","retry_after_seconds":N}}` |
 | `payload_too_large` | 413 | media over the size limit |
 | `unsupported_media_type` | 415 | media type not allowed |
-| `assistant_unavailable` | 503 | upstream model provider failed; safe to retry once |
+| `assistant_unavailable` | 503 | the assistant has no model key configured, or the provider failed; safe to retry once. Show the `message` as-is |
 | `internal` | 500 | unexpected; never leaks stack traces or SQL |
 
 ### Auth headers
@@ -410,6 +410,15 @@ a server (messages, gifts, friend requests, group activity, group reminders).
   from `ask` as "assistant not available yet", not as a network error, and do not infer
   availability from `history`.
 - Rate limit 30/day per user; `503 assistant_unavailable` when the upstream provider fails.
+- While no model key is configured, `POST /assistant/ask` answers `503` with the code
+  `assistant_unavailable` and this exact Arabic text, meant to be shown as-is:
+
+  ```
+  المساعد الذكي مش متاح دلوقتي
+  لسه بيتفعّل، ومش مشكلة في تليفونك. جرّب تاني بعدين.
+  ```
+
+  Do not reword it into an apology or a promise of a date, and do not retry in a loop.
 
 ---
 

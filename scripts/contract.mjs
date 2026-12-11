@@ -160,15 +160,19 @@ const google = await call("Google sign-in reports the missing configuration", "P
 });
 must("Google sign-in reports the missing configuration", google.error?.code === "google_sign_in_unavailable", google);
 
-const assistant = await call("the assistant answers, or says why it cannot", "POST", "/assistant/ask", {
+// No model key is configured, so the assistant must refuse with the documented code and the
+// Arabic text the app shows. If a key is ever wired, this step changes to assert a real answer;
+// until then it must not quietly accept a 200 with an apology in it.
+const assistant = await call("the assistant says it is unavailable, in the app's words", "POST", "/assistant/ask", {
   token: A.token,
   body: { question: "ما حكم من نسي الصيام؟", locale: "ar" },
-  expect: [200, 503],
+  expect: [503],
 });
-if (assistant.error?.code === "assistant_unavailable") {
-  console.log("     note: the assistant is unconfigured on this host (503 assistant_unavailable)");
-} else {
-  must("the assistant answers", typeof assistant.answer === "string" && assistant.answer.length > 20, assistant);
-}
+must("the assistant says it is unavailable", assistant.error?.code === "assistant_unavailable", assistant);
+must(
+  "the assistant says it is unavailable",
+  /المساعد الذكي مش متاح دلوقتي/.test(assistant.error?.message ?? "") && /جرّب تاني بعدين/.test(assistant.error?.message ?? ""),
+  assistant,
+);
 
 console.log(`\nCONTRACT OK against ${BASE} (${step} calls)`);
