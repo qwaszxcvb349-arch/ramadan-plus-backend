@@ -25,12 +25,36 @@ interface AskResult {
   disclaimer_ar: string;
 }
 
+// The app shows these strings as-is, so each state says something true about itself.
+const MSG_NOT_CONFIGURED =
+  "المساعد الذكي مش متاح دلوقتي\nلسه بيتفعّل، ومش مشكلة في تليفونك. جرّب تاني بعدين.";
+const MSG_DAILY_CAP = "المساعد الذكي مش متاح دلوقتي\nوصلنا للحد اليومي. جرّب تاني بكرة.";
+const MSG_PROVIDER_DOWN = "المساعد الذكي مش متاح دلوقتي\nفي مشكلة مؤقتة عندنا. جرّب تاني بعدين.";
+
+/**
+ * One budget for the whole service, not per user: the model key is shared with another
+ * project, so the app has to stop itself before it eats the other project's allowance.
+ * The limit is a var so it can be raised without a deploy.
+ */
+export async function enforceAssistantDailyCap(env: any): Promise<void> {
+  const limit = Number(env.ASSISTANT_GLOBAL_DAILY_LIMIT ?? 200);
+  if (!Number.isFinite(limit) || limit <= 0) return;
+  const dayStart = Math.floor(Date.now() / 1000 / 86400) * 86400;
+  const row: { count: number } | null = await env.DB.prepare(
+    `INSERT INTO rate_limits (key, window_start, count) VALUES ('assistant-global', ?, 1)
+     ON CONFLICT(key, window_start) DO UPDATE SET count = count + 1
+     RETURNING count`,
+  )
+    .bind(dayStart)
+    .first();
+  if ((row?.count ?? 1) > limit) {
+    throw new ApiError("assistant_unavailable", 503, MSG_DAILY_CAP);
+  }
+}
+
 async function callModel(env: any, question: string): Promise<AskResult> {
   const baseUrl = env.GROQ_BASE_URL ?? "https://api.groq.com/openai/v1";
-  if (!env.GROQ_API_KEY) {
-    // The app shows this text as-is, so it is written for the person reading it, not for us.
-    throw new ApiError("assistant_unavailable", 503, "المساعد الذكي مش متاح دلوقتي\nلسه بيتفعّل، ومش مشكلة في تليفونك. جرّب تاني بعدين.");
-  }
+  if (!env.GROQ_API_KEY) throw new ApiError("assistant_unavailable", 503, MSG_NOT_CONFIGURED);
   const res = await fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
     headers: {
@@ -47,10 +71,10 @@ async function callModel(env: any, question: string): Promise<AskResult> {
       ],
     }),
   });
-  if (!res.ok) throw new ApiError("assistant_unavailable", 503, "المساعد الذكي مش متاح دلوقتي\nلسه بيتفعّل، ومش مشكلة في تليفونك. جرّب تاني بعدين.");
+  if (!res.ok) throw new ApiError("assistant_unavailable", 503, MSG_PROVIDER_DOWN);
   const body = (await res.json()) as any;
   const answer = body?.choices?.[0]?.message?.content?.trim();
-  if (!answer) throw new ApiError("assistant_unavailable", 503, "المساعد الذكي مش متاح دلوقتي\nلسه بيتفعّل، ومش مشكلة في تليفونك. جرّب تاني بعدين.");
+  if (!answer) throw new ApiError("assistant_unavailable", 503, MSG_PROVIDER_DOWN);
   const limited = /عالم|لا أستطيع|الله أعلم|لست متأكد/.test(answer);
   return {
     answer,
@@ -65,6 +89,7 @@ assistant.post("/assistant/ask", requireAuth, async (c) => {
   const dailyLimit = Number(c.env.ASSISTANT_DAILY_LIMIT ?? 30);
   await enforceRateLimit(c.env, "assistant-daily", user.id, dailyLimit, 86400);
   await enforceRateLimit(c.env, "assistant-minute", user.id, 6, 60);
+  await enforceAssistantDailyCap(c.env);
   const body = await parseJson(
     c,
     z.object({
@@ -88,6 +113,7 @@ assistant.post("/assistant/ask/stream", requireAuth, async (c) => {
   const { user } = auth(c);
   const dailyLimit = Number(c.env.ASSISTANT_DAILY_LIMIT ?? 30);
   await enforceRateLimit(c.env, "assistant-daily", user.id, dailyLimit, 86400);
+  await enforceAssistantDailyCap(c.env);
   const body = await parseJson(c, z.object({ question: z.string().min(2).max(1000) }));
   const result = await callModel(c.env, body.question);
 

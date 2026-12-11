@@ -52,7 +52,14 @@ OAuth client exists), `GROQ_API_KEY` (the ARTEMIS Groq key, used with Ahmed's ag
 `llama-3.3-70b-versatile`; check `GET https://api.groq.com/openai/v1/models` with that key
 before changing it.
 
-The key is shared with ARTEMIS, so the two services share one rate-limit budget. The
+The key is shared with ARTEMIS, so the two services share one rate-limit budget. RAMADAN+
+therefore stops itself first: `ASSISTANT_GLOBAL_DAILY_LIMIT` (a var, 200 by default) counts every
+assistant request for the whole service in `rate_limits` under the key `assistant-global`, and
+past that number the endpoint answers `503 assistant_unavailable` with an Arabic message that
+tells the person to try tomorrow. Raise or lower it by editing the var and redeploying; it needs
+no secret and no code change.
+
+Underneath that, the provider's per-model limits are the real ceiling. The
 provider's own headers for this key on this model report `x-ratelimit-limit-requests: 1000`
 and `x-ratelimit-limit-tokens: 8000` with the windows the provider sets, so a burst in one
 service can slow the other. RAMADAN+ caps each user at `ASSISTANT_DAILY_LIMIT` (30) requests

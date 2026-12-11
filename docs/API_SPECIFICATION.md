@@ -412,6 +412,14 @@ a server (messages, gifts, friend requests, group activity, group reminders).
 - Rate limit 30/day per user; `503 assistant_unavailable` when the upstream provider fails.
 - The model is configured server-side (`ASSISTANT_MODEL`, currently `qwen/qwen3.8-27b`) and the key
   is a server secret; neither reaches the app.
+- The service also has one budget for everybody (`ASSISTANT_GLOBAL_DAILY_LIMIT`, a server var,
+  200 a day by default) because the model key is shared with another project. When it is spent,
+  everyone gets `503` with the code `assistant_unavailable` and the text below until midnight UTC.
+- Every `503` from this endpoint carries the code `assistant_unavailable` and one of three Arabic
+  texts, all meant to be shown as-is, so the client needs one branch. The states are:
+  no model key configured (below), the daily budget spent
+  (`المساعد الذكي مش متاح دلوقتي` / `وصلنا للحد اليومي. جرّب تاني بكرة.`), and the provider failing
+  (`المساعد الذكي مش متاح دلوقتي` / `في مشكلة مؤقتة عندنا. جرّب تاني بعدين.`).
 - While no model key is configured, `POST /assistant/ask` answers `503` with the code
   `assistant_unavailable` and this exact Arabic text, meant to be shown as-is:
 

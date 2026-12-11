@@ -12,6 +12,7 @@ export interface Env {
   PBKDF2_ITERATIONS: string;
   ASSISTANT_DAILY_LIMIT: string;
   ASSISTANT_MODEL: string;
+  ASSISTANT_GLOBAL_DAILY_LIMIT: string;
   GROQ_API_KEY: string;
   GROQ_BASE_URL?: string;
   MEDIA_MAX_IMAGE_BYTES: string;

@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { fetchMock } from "cloudflare:test";
+import { env, fetchMock } from "cloudflare:test";
 import { api, newUser } from "./helpers";
 
 beforeAll(() => {
@@ -40,5 +40,24 @@ describe("assistant", () => {
     expect(res.body.error.code).toBe("assistant_unavailable");
     expect(res.body.error.message).toContain("المساعد الذكي مش متاح دلوقتي");
     expect(res.body.error.message).toContain("جرّب تاني بعدين");
+  });
+
+  it("stops the whole service at the daily cap and says so in the app's words", async () => {
+    const dayStart = Math.floor(Date.now() / 1000 / 86400) * 86400;
+    await env.DB.prepare(
+      `INSERT INTO rate_limits (key, window_start, count) VALUES ('assistant-global', ?, 100000)
+       ON CONFLICT(key, window_start) DO UPDATE SET count = excluded.count`,
+    )
+      .bind(dayStart)
+      .run();
+    try {
+      const user = await newUser("أ");
+      const res = await api("/assistant/ask", { token: user.token, body: { question: "سؤال قصير" } });
+      expect(res.status).toBe(503);
+      expect(res.body.error.code).toBe("assistant_unavailable");
+      expect(res.body.error.message).toContain("وصلنا للحد اليومي");
+    } finally {
+      await env.DB.prepare(`DELETE FROM rate_limits WHERE key = 'assistant-global'`).run();
+    }
   });
 });
