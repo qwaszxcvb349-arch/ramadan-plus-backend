@@ -69,7 +69,9 @@ giftRoutes.get("/gifts/received", requireAuth, async (c) => {
     items.push({
       id: row.id,
       gift: GIFT_BY_ID.get(row.gift_id) ?? null,
-      from: await publicUser(c, c.env, row.from_user_id),
+      from: row.from_user_id ? await publicUser(c, c.env, row.from_user_id) : null,
+      // A gift someone received is theirs: the sender may be gone, the gift is not.
+      sender_deleted: row.sender_deleted === 1 || row.from_user_id === null,
       message: row.message,
       created_at: row.created_at,
       thanked_at: row.thanked_at,

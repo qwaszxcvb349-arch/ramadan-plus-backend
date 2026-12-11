@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import type { App } from "../types";
 import { auth, getUserById, mapSettings, requireAuth, serializeMe } from "../lib/auth";
+import { deleteAccount } from "../lib/account";
 import { errors, nowIso, parseJson } from "../lib/http";
 import { newCode } from "../lib/ids";
 import { enforceRateLimit } from "../lib/ratelimit";
@@ -191,3 +192,29 @@ me.patch("/me/settings", requireAuth, async (c) => {
 });
 
 export default me;
+
+/**
+ * Delete the account the token belongs to. There is no user id anywhere in the request: the token
+ * is the only identifier, so it is not possible to delete someone else by guessing an id.
+ *
+ * 204 and the account is gone; anything else and the account is untouched, because the deletion is
+ * one transaction. A second call gets 401 - the token stops authenticating the moment the user row
+ * is gone - which the app treats as already deleted.
+ */
+me.delete("/accounts/me", requireAuth, async (c) => {
+  const { user } = auth(c);
+  const summary = await deleteAccount(c.env, user.id);
+  console.log(JSON.stringify({ event: "account_deleted", user: user.id, ...summary }));
+  try {
+    const stub = c.env.INBOX.get(c.env.INBOX.idFromName(user.id));
+    const closing = stub.fetch("https://inbox/close", { method: "POST" });
+    try {
+      c.executionCtx.waitUntil(closing);
+    } catch {
+      void closing;
+    }
+  } catch {
+    // A closed socket is a courtesy; the account is already gone and the socket cannot write.
+  }
+  return c.body(null, 204);
+});

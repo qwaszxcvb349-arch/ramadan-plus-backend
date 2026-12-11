@@ -93,6 +93,33 @@ A 503 with `code: "storage_exhausted"` is not a failure of this endpoint: it car
 `retryable: true`, and it means the database's daily write allowance is spent. Show it as its own
 state with the time to come back, never as a generic error with a retry button that will fail again.
 
+### DELETE /accounts/me
+Delete the account the token belongs to. **No user id in the path or the body: the token is the
+only identifier**, so it is not possible to delete someone else by guessing an id.
+
+```
+DELETE /v1/accounts/me        Authorization: Bearer <access token>
+```
+→ `204` and the account is gone. `401` when the session is already gone, which the app treats as
+already deleted. `503 storage_exhausted` when the write cannot happen, same body as everywhere else.
+
+What happens to other people's data, decided here rather than by the database:
+
+- **Their messages** become tombstones. The row keeps its `seq` and `created_at` so the thread keeps
+  its shape, and loses its words, its media and its sender. A friend reading the conversation sees
+  «this message was deleted» where the words were, and their own messages untouched. Message items
+  carry `sender.deleted: true` for those, and the app should render "account deleted" rather than a
+  blank name.
+- **A group they owned** is handed to the earliest-joined admin, else the earliest-joined member,
+  and a `system` message in the group says so. A group where they were the only member is deleted.
+- **A gift they sent** stays with whoever received it; only the sender side is tombstoned
+  (`sender_deleted: true`).
+- Everything else that hangs off them - devices, sessions, memberships, friends, points, Fajr
+  records, notifications - is deleted with them.
+
+The whole deletion is one transaction: if any part fails, nothing is deleted and the account is
+intact. A second call with the dead token returns `401`, never a 500.
+
 ### POST /auth/google
 Android Google Sign-In: send the ID token from `GoogleSignInAccount.idToken`.
 

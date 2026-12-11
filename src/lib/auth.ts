@@ -185,6 +185,9 @@ export const requireAuth: MiddlewareHandler<{ Bindings: Env; Variables: { auth: 
   const user = await getUserById(c.env, payload.sub);
   if (!user || user.is_suspended) throw errors.unauthorized("Account unavailable.");
   c.set("auth", { user, deviceId: payload.did });
+  // Read by the error mapper: a foreign key that fails after this point means the account was
+  // deleted while the request was in flight, which is a 401 and not an unexpected error.
+  c.set("authenticated" as never, true as never);
   await next();
 };
 

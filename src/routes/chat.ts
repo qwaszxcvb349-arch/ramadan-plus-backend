@@ -25,8 +25,10 @@ async function serializeMessage(c: Context<App>, env: Env, row: any) {
     seq: row.seq,
     sender: {
       user_id: row.sender_id,
-      display_name: row.display_name,
+      display_name: row.display_name ?? null,
       avatar_url: mediaUrl(c, row.avatar_media_id),
+      // The app renders this as "account deleted" rather than a blank name.
+      deleted: row.sender_deleted === 1 || row.sender_id === null,
     },
     type: row.type,
     body: row.body,
@@ -42,11 +44,14 @@ async function serializeMessage(c: Context<App>, env: Env, row: any) {
   };
 }
 
+// LEFT JOIN, not JOIN: a message whose author deleted their account is a tombstone, and it has to
+// stay in the thread. An inner join silently removed it and the friend saw their own replies to
+// nothing, which is the exact failure this table was rebuilt to prevent.
 const MESSAGE_SELECT = `
   SELECT m.*, u.display_name, u.avatar_media_id,
          md.kind AS media_kind, md.mime_type AS media_mime
     FROM messages m
-    JOIN users u ON u.id = m.sender_id
+    LEFT JOIN users u ON u.id = m.sender_id
     LEFT JOIN media md ON md.id = m.media_id
 `;
 

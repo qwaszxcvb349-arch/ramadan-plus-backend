@@ -262,7 +262,10 @@ CREATE TABLE IF NOT EXISTS messages (
   id                  TEXT PRIMARY KEY,
   conversation_id     TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
   seq                 INTEGER NOT NULL,
-  sender_id           TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  -- Nullable so a message can outlive its author as a tombstone: the friend keeps the shape of
+  -- the conversation, the words and the media are gone, and nothing points at a live account.
+  sender_id           TEXT REFERENCES users(id) ON DELETE SET NULL,
+  sender_deleted      INTEGER NOT NULL DEFAULT 0,
   type                TEXT NOT NULL,
   body                TEXT,
   media_id            TEXT REFERENCES media(id) ON DELETE SET NULL,
@@ -311,7 +314,10 @@ CREATE TABLE IF NOT EXISTS gifts (
 CREATE TABLE IF NOT EXISTS user_gifts (
   id              TEXT PRIMARY KEY,
   gift_id         TEXT NOT NULL REFERENCES gifts(id),
-  from_user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  -- A gift someone received is theirs: the sender leaving un-gives nothing, so the sender side
+  -- becomes a tombstone and the recipient keeps the gift.
+  from_user_id    TEXT REFERENCES users(id) ON DELETE SET NULL,
+  sender_deleted  INTEGER NOT NULL DEFAULT 0,
   to_user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   message         TEXT,
   conversation_id TEXT,

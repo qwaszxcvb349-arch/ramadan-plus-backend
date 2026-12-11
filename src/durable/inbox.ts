@@ -42,6 +42,23 @@ export class Inbox implements DurableObject {
       });
     }
 
+    // The account is gone: close the sockets rather than leave a live channel to an account that
+    // can no longer write anything.
+    if (url.pathname === "/close" && request.method === "POST") {
+      const closing = this.sockets.size;
+      for (const socket of [...this.sockets]) {
+        try {
+          socket.close(1000, "account deleted");
+        } catch {
+          // already gone
+        }
+        this.sockets.delete(socket);
+      }
+      return new Response(JSON.stringify({ closed: closing }), {
+        headers: { "content-type": "application/json" },
+      });
+    }
+
     if (url.pathname === "/count") {
       return new Response(JSON.stringify({ sockets: this.sockets.size }), {
         headers: { "content-type": "application/json" },

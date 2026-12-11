@@ -56,6 +56,13 @@ export function errorResponse(c: Context, err: unknown) {
     return c.json({ error: { code: err.code, message: err.message, ...err.extra } }, err.status as 400);
   }
   const message = err instanceof Error ? err.message : "unknown";
+  // A write that fails its foreign key on an authenticated request means the account went away
+  // between the lookup and the write: the account was deleted mid-request. That is "account
+  // unavailable", not an unexpected server error, and the app already knows what to do with it.
+  if (/FOREIGN KEY constraint failed/i.test(message) && c.get("authenticated" as never)) {
+    console.error("account_gone_mid_request", message);
+    return c.json({ error: { code: "unauthorized", message: "Account unavailable." } }, 401);
+  }
   const exhausted = storageExhausted(message);
   if (exhausted) {
     console.error("d1_limit", message);
