@@ -46,7 +46,7 @@ docs/                 API contract, security model, test report, grounding desig
 
 ```bash
 npm install
-npm test                      # 96 tests, real workerd + real D1
+npm test                      # 105 tests, real workerd + real D1
 npx wrangler dev              # local server on :8787
 ```
 
