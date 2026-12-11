@@ -38,28 +38,20 @@ npx wrangler deploy
 - `GROQ_API_KEY` is not set, so `/v1/assistant/ask` returns `503 assistant_unavailable` instead
   of a fake answer.
 
-## Known gap: the deployed worker is one build behind
+## Deployed build
 
-The worker at https://ramadan-plus-backend.hmoo-al-king.workers.dev is running commit
-**d016f05**. The repo is ahead of it (see `git log`). One behaviour differs, and only one:
+The worker at https://ramadan-plus-backend.hmoo-al-king.workers.dev runs the code at
+commit **934666e** (deployed 2026-12-11 06:37 EET, version id
+`f653664a-51c6-498d-adde-e9cb9db30ae6`). That build carries the Google sign-in 503, the
+all-or-nothing group invites and the trimmed message bodies. Check which build is live with
+`node scripts/contract.mjs https://ramadan-plus-backend.hmoo-al-king.workers.dev/v1`: the
+contract asserts all three, so a stale build fails it.
 
-- `POST /v1/auth/google` on the live host still answers `401 unauthorized` ("Google token
-  rejected") because it predates the configuration check.
-- The repo answers `503 google_sign_in_unavailable` with a plain message, which is what
-  `docs/API_SPECIFICATION.md` now documents. This is the behaviour the app should expect
-  once deployed.
-
-Nothing else differs. The fix is one deploy:
-
-```bash
-export CLOUDFLARE_API_TOKEN=...   # scoped: Workers Scripts, D1, KV, Account Settings Read
-npx wrangler deploy
-```
-
-Do it with a token created for the deploy and revoked right after; the account has no
-standing deploy token and should not keep one. Verify the change with
-`curl -s -o /dev/null -w '%{http_code}' -X POST https://ramadan-plus-backend.hmoo-al-king.workers.dev/v1/auth/google`
-(503 means deployed, 401 means still behind).
+The deploy used a scoped token created for the deploy and deleted straight afterwards; the
+account keeps no standing deploy token. Create one per deploy (Workers Scripts, D1, KV,
+Account Settings Read, scoped to the account), export it as `CLOUDFLARE_API_TOKEN`, run
+`npx wrangler deploy`, then delete it and confirm the deletion against
+`https://api.cloudflare.com/client/v4/user/tokens/verify` (401 means gone).
 
 ## Contract check
 

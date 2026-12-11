@@ -115,4 +115,60 @@ await call("A removes B from the group", "DELETE", `/groups/${groupId}/members/$
 await call("B can no longer read the group history", "GET", `/conversations/${gConvId}/messages`, { token: B.token, expect: [404] });
 await call("B can no longer read the group", "GET", `/groups/${groupId}`, { token: B.token, expect: [404] });
 
+// 6. the refusals the client must be able to trust
+const stranger = await call("register account C (a stranger to A)", "POST", "/auth/email/register", {
+  body: { email: email("c"), password, display_name: "غريب", device_id: `dev-c-${tag}` },
+});
+const C = { token: stranger.tokens.access_token, id: stranger.user.id };
+const strangerInvite = await call("A cannot invite a stranger", "POST", `/groups/${groupId}/invites`, {
+  token: A.token,
+  body: { user_ids: [C.id] },
+  expect: [403],
+});
+must("A cannot invite a stranger", strangerInvite.error?.code === "forbidden", strangerInvite);
+// B was removed in step 18, so B is a friend and not a member: a fresh invite is allowed,
+// a second one is a pending duplicate, and after accepting it is "already in the group".
+const reinvite = await call("A invites the friend who was removed", "POST", `/groups/${groupId}/invites`, {
+  token: A.token,
+  body: { user_ids: [B.id] },
+});
+must("A invites the friend who was removed", (reinvite.created ?? []).length === 1, reinvite);
+const duplicateInvite = await call("A cannot send the same pending invite twice", "POST", `/groups/${groupId}/invites`, {
+  token: A.token,
+  body: { user_ids: [B.id] },
+  expect: [409],
+});
+must("A cannot send the same pending invite twice", /pending invite/i.test(duplicateInvite.error?.message ?? ""), duplicateInvite);
+await call("B accepts the new invite", "POST", `/groups/invites/${reinvite.created[0]}/accept`, { token: B.token });
+const memberInvite = await call("A cannot invite an existing member", "POST", `/groups/${groupId}/invites`, {
+  token: A.token,
+  body: { user_ids: [B.id] },
+  expect: [409],
+});
+must("A cannot invite an existing member", /already in the group/i.test(memberInvite.error?.message ?? ""), memberInvite);
+
+const blank = await call("a whitespace-only message is refused", "POST", `/conversations/${convId}/messages`, {
+  token: A.token,
+  body: { client_id: `cid-${tag}-blank`, type: "text", body: "   " },
+  expect: [400],
+});
+must("a whitespace-only message is refused", blank.error?.code === "validation_failed", blank);
+
+const google = await call("Google sign-in reports the missing configuration", "POST", "/auth/google", {
+  body: { id_token: "x".repeat(40), device_id: `dev-g-${tag}` },
+  expect: [503],
+});
+must("Google sign-in reports the missing configuration", google.error?.code === "google_sign_in_unavailable", google);
+
+const assistant = await call("the assistant answers, or says why it cannot", "POST", "/assistant/ask", {
+  token: A.token,
+  body: { question: "ما حكم من نسي الصيام؟", locale: "ar" },
+  expect: [200, 503],
+});
+if (assistant.error?.code === "assistant_unavailable") {
+  console.log("     note: the assistant is unconfigured on this host (503 assistant_unavailable)");
+} else {
+  must("the assistant answers", typeof assistant.answer === "string" && assistant.answer.length > 20, assistant);
+}
+
 console.log(`\nCONTRACT OK against ${BASE} (${step} calls)`);
