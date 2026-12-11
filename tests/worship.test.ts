@@ -1,5 +1,20 @@
+import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { api, newUser } from "./helpers";
+import { splitStatements } from "./setup";
+import catalogueMigration from "../schema/migrations/0009_deed_catalogue.sql?raw";
+
+const cairoToday = () =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Cairo" }).format(new Date());
+
+async function assign(userId: string, date: string, deedId: string, position: number) {
+  await env.DB.prepare(
+    `INSERT INTO daily_assignments (id, user_id, ramadan_day, date, deed_id, position, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  )
+    .bind(`assign-${userId}-${position}`, userId, 1, date, deedId, position, new Date().toISOString())
+    .run();
+}
 
 describe("daily deeds", () => {
   it("materialises 30 deeds for today, stable across calls", async () => {
@@ -30,6 +45,72 @@ describe("daily deeds", () => {
     const swapped = await api("/daily/request-extra", { method: "POST", token: user.token, body: {} });
     expect(swapped.status).toBe(200);
     expect(before.includes(swapped.body.deed_id)).toBe(false);
+  });
+});
+
+describe("deed retirement on the wire", () => {
+  it("carries retired:false and a null successor on every live item", async () => {
+    const user = await newUser("أ");
+    const today = await api("/daily/today", { token: user.token });
+    expect(today.body.items.length).toBe(30);
+    for (const item of today.body.items) {
+      expect(Object.prototype.hasOwnProperty.call(item, "retired")).toBe(true);
+      expect(Object.prototype.hasOwnProperty.call(item, "successor_id")).toBe(true);
+      expect(item.retired).toBe(false);
+      expect(item.successor_id).toBeNull();
+    }
+  });
+
+  it("renders a retired deed with its own words, its successor, and no invented title", async () => {
+    const user = await newUser("أ");
+    const date = cairoToday();
+    await assign(user.id, date, "deed_15", 0);
+    await assign(user.id, date, "deed_09", 1);
+    const today = await api("/daily/today", { token: user.token });
+    expect(today.body.items.length).toBe(2);
+    expect(today.body.items[0]).toMatchObject({
+      deed_id: "deed_15",
+      title_ar: "الوتر",
+      description_ar: "صلاة الوتر قبل النوم.",
+      retired: true,
+      successor_id: "deed-17",
+    });
+    expect(today.body.items[1]).toMatchObject({
+      deed_id: "deed_09",
+      title_ar: "صلة الرحم",
+      retired: true,
+      successor_id: null,
+    });
+  });
+
+  it("never swaps in a retired deed", async () => {
+    const user = await newUser("أ");
+    const swapped = await api("/daily/request-extra", { method: "POST", token: user.token, body: {} });
+    expect(swapped.body.retired).toBe(false);
+    expect(swapped.body.successor_id).toBeNull();
+    expect(swapped.body.deed_id).toMatch(/^deed-\d{2}$/);
+  });
+
+  it("moves a pre-change assignment onto its successor, and leaves the rest alone", async () => {
+    const mover = await newUser("أ");
+    const holder = await newUser("ب");
+    const date = "2027-03-01";
+    await assign(mover.id, date, "deed_02", 0); // has a successor: deed-19
+    await assign(mover.id, date, "deed_09", 1); // no successor
+    // Already holds the successor on that date, so the unique index forbids moving this one.
+    await assign(holder.id, date, "deed_02", 0);
+    await assign(holder.id, date, "deed-19", 1);
+
+    for (const statement of splitStatements(catalogueMigration)) await env.DB.prepare(statement).run();
+
+    const read = async (userId: string) =>
+      (
+        await env.DB.prepare(`SELECT deed_id FROM daily_assignments WHERE user_id = ? AND date = ? ORDER BY position`)
+          .bind(userId, date)
+          .all<{ deed_id: string }>()
+      ).results.map((r) => r.deed_id);
+    expect(await read(mover.id)).toEqual(["deed-19", "deed_09"]);
+    expect(await read(holder.id)).toEqual(["deed_02", "deed-19"]);
   });
 });
 

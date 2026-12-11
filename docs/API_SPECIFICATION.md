@@ -404,11 +404,21 @@ Levels: thresholds `[0, 100, 300, 600, 1000, 1500, 2200, 3000, 4000, 5200, 6600,
 
 ## 8. Daily deeds, Fajr, Quran progress
 
-- `GET /daily/today` → `{ "date": "2026-12-11", "items": [{ "assignment_id", "deed_id", "title_ar", "description_ar", "points", "completed_at" }] }`
+- `GET /daily/today` → `{ "date": "2026-12-11", "items": [{ "assignment_id", "deed_id", "title_ar", "description_ar", "points", "completed_at", "retired", "successor_id" }] }`
   The server picks 30 deeds per user per Ramadan day with a fair rotation: no deed repeats until
   the pool is exhausted, assignment is deterministic per `(user, day)` and stable across devices.
+  Every item carries `retired` and `successor_id`, on live deeds too, so the client parses one
+  shape: a live deed is `"retired": false, "successor_id": null`.
+  `successor_id` means **the same act under a new id**, never a similar deed. It is set on a deed
+  from the retired catalogue that the current catalogue states in different words (`deed_15`
+  «الوتر» → `deed-17` «صلاة الوتر»), and it is null where no such counterpart exists. The server
+  sends the title and description of a retired deed as they were, so the client only needs
+  `retired` to decide presentation (a small «من الخطة السابقة» label, no completion action) and
+  must never map ids itself. The mapping and the reason for each row live in
+  `schema/migrations/0009_deed_catalogue.sql`.
 - `POST /daily/{assignment_id}/complete` → `200 { "completed_at", "points_awarded", "balance" }`.
-- `POST /daily/request-extra` → swaps one uncompleted assignment for an unused deed → `200 item`.
+- `POST /daily/request-extra` → swaps one uncompleted assignment for an unused deed from the live
+  catalogue → `200 item` (same fields, `retired: false`).
 - `GET /daily/history?from=&to=` → per-day completion.
 - `POST /fajr/records` `{ "date": "2026-12-11" }` → `201 { "streak_days", "total_days", "badges_unlocked": [] }`.
   Idempotent per day. Self-reported by design; the API never claims it verified the prayer.

@@ -8,7 +8,7 @@ import { newId } from "../lib/ids";
 import { notify } from "../lib/notify";
 import { enforceRateLimit } from "../lib/ratelimit";
 import { awardPoints, evaluateBadges } from "../domain/points";
-import { DEED_BY_ID, DEEDS, deedsForDay } from "../domain/deeds";
+import { DEED_BY_ID, LIVE_DEEDS, deedsForDay } from "../domain/deeds";
 import { areFriends, ensureDirectConversation, isBlockedEitherWay } from "../lib/social";
 
 const worship = new Hono<App>();
@@ -68,6 +68,13 @@ function deedView(row: any) {
     description_ar: deed?.description_ar ?? "",
     points: 15,
     completed_at: row.completed_at,
+    // Both fields on every item, so the client parses one shape and never has to ask whether a
+    // deed is live. `successor_id` is the same act under a new id, never a similar deed; see
+    // docs/API_SPECIFICATION.md at the field.
+    // An id the catalogue cannot name is reported as retired: the words are gone, so no client
+    // should offer a completion action for it.
+    retired: deed ? deed.retired : true,
+    successor_id: deed?.successor_id ?? null,
   };
 }
 
@@ -103,7 +110,7 @@ worship.post("/daily/request-extra", requireAuth, async (c) => {
   const used = new Set(rows.map((r: any) => r.deed_id));
   const target = rows.find((r: any) => !r.completed_at);
   if (!target) throw errors.conflict("Every deed today is already completed.");
-  const replacement = DEEDS.find((d) => !used.has(d.id));
+  const replacement = LIVE_DEEDS.find((d) => !used.has(d.id));
   if (!replacement) throw errors.conflict("No unused deed left in the pool.");
   await c.env.DB.prepare(`UPDATE daily_assignments SET deed_id = ? WHERE id = ?`).bind(replacement.id, target.id).run();
   return c.json(deedView({ ...target, deed_id: replacement.id }));

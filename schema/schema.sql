@@ -390,6 +390,19 @@ CREATE TABLE IF NOT EXISTS daily_assignments (
   created_at  TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_daily_assignments ON daily_assignments(user_id, date, deed_id);
+
+-- Which retired deed id is the same act as which live id, and why. Filled by
+-- schema/migrations/0009_deed_catalogue.sql; nothing reads it at request time. It exists so the
+-- mapping is auditable in the database and not only in a code constant.
+CREATE TABLE IF NOT EXISTS deed_successors (
+  old_id       TEXT PRIMARY KEY,
+  new_id       TEXT NOT NULL,
+  old_title_ar TEXT NOT NULL,
+  new_title_ar TEXT NOT NULL,
+  reason       TEXT NOT NULL,
+  decided_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_deed_successors_new ON deed_successors(new_id);
 CREATE INDEX IF NOT EXISTS ix_daily_assignments_user_date ON daily_assignments(user_id, date);
 
 CREATE TABLE IF NOT EXISTS fajr_records (
