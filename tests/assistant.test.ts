@@ -60,4 +60,53 @@ describe("assistant", () => {
       await env.DB.prepare(`DELETE FROM rate_limits WHERE key = 'assistant-global'`).run();
     }
   });
+
+  it("sends the earlier exchange back to the model so a follow-up makes sense", async () => {
+    fetchMock
+      .get("https://api.groq.com")
+      .intercept({ path: "/openai/v1/chat/completions", method: "POST" })
+      .reply(200, { choices: [{ message: { content: "الأول: الصيام ركن، ويحتاج نية من الليل." } }] });
+    const user = await newUser("أ");
+    const first = await api("/assistant/ask", { token: user.token, body: { question: "ما أول ما يجب تعلمه عن الصيام؟" } });
+    expect(first.status).toBe(200);
+    expect(first.body.context_turns).toBe(0);
+
+    let seen = "";
+    fetchMock
+      .get("https://api.groq.com")
+      .intercept({
+        path: "/openai/v1/chat/completions",
+        method: "POST",
+        body: (b: string) => {
+          seen = String(b);
+          return true;
+        },
+      })
+      .reply(200, { choices: [{ message: { content: "الثاني: والثاني هو ما ذكرناه." } }] });
+    const second = await api("/assistant/ask", { token: user.token, body: { question: "وما الثاني؟" } });
+    expect(second.status).toBe(200);
+    expect(second.body.context_turns).toBe(1);
+    // The previous question and answer must be in the prompt, or the follow-up is meaningless.
+    expect(seen).toContain("ما أول ما يجب تعلمه عن الصيام؟");
+    expect(seen).toContain("الصيام ركن");
+    expect(seen).toContain("وما الثاني؟");
+  });
+
+  it("does not pay twice for the same question in the same context", async () => {
+    fetchMock
+      .get("https://api.groq.com")
+      .intercept({ path: "/openai/v1/chat/completions", method: "POST" })
+      .reply(200, { choices: [{ message: { content: "الصيام في السفر له أحكام، والمسألة تحتاج سؤال عالم." } }] });
+    const a = await newUser("أ");
+    const b = await newUser("ب");
+    const question = "ما حكم الصيام في السفر؟";
+    const one = await api("/assistant/ask", { token: a.token, body: { question } });
+    expect(one.status).toBe(200);
+    expect(one.body.cached).toBe(false);
+    // Same question, same (empty) context, different person: served from storage, no model call.
+    const two = await api("/assistant/ask", { token: b.token, body: { question } });
+    expect(two.status).toBe(200);
+    expect(two.body.cached).toBe(true);
+    expect(two.body.answer).toBe(one.body.answer);
+  });
 });

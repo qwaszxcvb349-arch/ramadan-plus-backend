@@ -82,3 +82,14 @@ Account Settings Read, scoped to the account), export it as `CLOUDFLARE_API_TOKE
 `node scripts/contract.mjs <base-url>` drives the whole contract against a live host and
 exits non-zero on the first divergence, printing the request and response. Point it at the
 deployed host or a local `wrangler dev`. It creates two throwaway accounts per run.
+
+### Migrations
+
+`schema/schema.sql` is the whole schema and is safe to re-run. Changes to an existing database
+ship as a file in `schema/migrations/` and are applied once, before the deploy that needs them:
+
+```bash
+npx wrangler d1 execute ramadan-plus --remote --file schema/migrations/0002_assistant_cache.sql
+```
+
+`0002_assistant_cache.sql` adds the answer cache the assistant uses for repeated questions.

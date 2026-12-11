@@ -52,7 +52,95 @@ export async function enforceAssistantDailyCap(env: any): Promise<void> {
   }
 }
 
-async function callModel(env: any, question: string): Promise<AskResult> {
+const HISTORY_TURNS = 6;
+const HISTORY_CHARS = 1500;
+const HISTORY_ANSWER_CHARS = 400;
+const CACHE_TTL_DAYS = 30;
+
+interface Turn {
+  question: string;
+  answer: string;
+}
+
+/**
+ * The last few exchanges with this user, oldest first, hard-capped so the prompt cannot
+ * grow without bound. Answers are trimmed: the point is to let a follow-up make sense,
+ * not to replay the whole transcript.
+ */
+export async function loadHistory(env: any, userId: string): Promise<Turn[]> {
+  const rows = await env.DB.prepare(
+    `SELECT question, answer FROM assistant_messages WHERE user_id = ? ORDER BY created_at DESC LIMIT ?`,
+  )
+    .bind(userId, HISTORY_TURNS)
+    .all();
+  const turns: Turn[] = [];
+  let used = 0;
+  for (const row of rows.results ?? []) {
+    const q = String(row.question ?? "").slice(0, 300);
+    const a = String(row.answer ?? "").slice(0, HISTORY_ANSWER_CHARS);
+    if (used + q.length + a.length > HISTORY_CHARS) break;
+    used += q.length + a.length;
+    turns.unshift({ question: q, answer: a });
+  }
+  return turns;
+}
+
+/** Arabic diacritics and tatweel carry no meaning for matching, so they are stripped. */
+export function normalizeQuestion(question: string): string {
+  return question
+    .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
+    .replace(/[\u0622\u0623\u0625\u0671]/g, "\u0627")
+    .replace(/\u0649/g, "\u064A")
+    .replace(/\u0629/g, "\u0647")
+    .replace(/[^\p{L}\p{N} ]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * The cache key covers the question and the context it was asked in, so a cached answer is
+ * never replayed into a different conversation. Two people asking the same opening question
+ * share one paid call.
+ */
+export async function cacheKey(question: string, history: Turn[]): Promise<string> {
+  const context = history.map((t) => `${t.question}\u0000${t.answer}`).join("\u0001");
+  return sha256Hex(`${normalizeQuestion(question)}\u0002${context}`);
+}
+
+async function readCache(env: any, key: string): Promise<AskResult | null> {
+  const row = await env.DB.prepare(
+    `SELECT answer, sources, confidence, created_at FROM assistant_cache WHERE question_key = ?`,
+  )
+    .bind(key)
+    .first();
+  if (!row) return null;
+  const ageDays = (Date.now() - Date.parse(row.created_at)) / 86400000;
+  if (!Number.isFinite(ageDays) || ageDays > CACHE_TTL_DAYS) return null;
+  await env.DB.prepare(`UPDATE assistant_cache SET hits = hits + 1 WHERE question_key = ?`).bind(key).run();
+  return {
+    answer: row.answer,
+    sources: JSON.parse(row.sources ?? "[]"),
+    confidence: row.confidence === "limited" ? "limited" : "high",
+    disclaimer_ar: "هذه إجابة إرشادية وليست فتوى. المسائل الشخصية تحتاج سؤال عالم متخصص.",
+  };
+}
+
+async function writeCache(env: any, key: string, result: AskResult): Promise<void> {
+  await env.DB.prepare(
+    `INSERT INTO assistant_cache (question_key, answer, sources, confidence, created_at) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(question_key) DO NOTHING`,
+  )
+    .bind(key, result.answer, JSON.stringify(result.sources), result.confidence, nowIso())
+    .run();
+}
+
+async function callModel(env: any, question: string, history: Turn[] = []): Promise<AskResult> {
   const baseUrl = env.GROQ_BASE_URL ?? "https://api.groq.com/openai/v1";
   if (!env.GROQ_API_KEY) throw new ApiError("assistant_unavailable", 503, MSG_NOT_CONFIGURED);
   const res = await fetch(`${baseUrl}/chat/completions`, {
@@ -67,6 +155,10 @@ async function callModel(env: any, question: string): Promise<AskResult> {
       max_tokens: 700,
       messages: [
         { role: "system", content: SYSTEM_PROMPT },
+        ...history.flatMap((t) => [
+          { role: "user", content: t.question },
+          { role: "assistant", content: t.answer },
+        ]),
         { role: "user", content: question },
       ],
     }),
@@ -98,7 +190,11 @@ assistant.post("/assistant/ask", requireAuth, async (c) => {
       context: z.record(z.any()).optional(),
     }),
   );
-  const result = await callModel(c.env, body.question);
+  const history = await loadHistory(c.env, user.id);
+  const key = await cacheKey(body.question, history);
+  const cached = await readCache(c.env, key);
+  const result = cached ?? (await callModel(c.env, body.question, history));
+  if (!cached) await writeCache(c.env, key, result);
   const requestId = newId();
   await c.env.DB.prepare(
     `INSERT INTO assistant_messages (id, user_id, question, answer, sources, confidence, created_at)
@@ -106,7 +202,7 @@ assistant.post("/assistant/ask", requireAuth, async (c) => {
   )
     .bind(requestId, user.id, body.question, result.answer, JSON.stringify(result.sources), result.confidence, nowIso())
     .run();
-  return c.json({ ...result, request_id: requestId });
+  return c.json({ ...result, request_id: requestId, cached: Boolean(cached), context_turns: history.length });
 });
 
 assistant.post("/assistant/ask/stream", requireAuth, async (c) => {
@@ -115,7 +211,11 @@ assistant.post("/assistant/ask/stream", requireAuth, async (c) => {
   await enforceRateLimit(c.env, "assistant-daily", user.id, dailyLimit, 86400);
   await enforceAssistantDailyCap(c.env);
   const body = await parseJson(c, z.object({ question: z.string().min(2).max(1000) }));
-  const result = await callModel(c.env, body.question);
+  const history = await loadHistory(c.env, user.id);
+  const key = await cacheKey(body.question, history);
+  const cached = await readCache(c.env, key);
+  const result = cached ?? (await callModel(c.env, body.question, history));
+  if (!cached) await writeCache(c.env, key, result);
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream({

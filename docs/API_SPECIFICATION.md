@@ -399,7 +399,13 @@ a server (messages, gifts, friend requests, group activity, group reminders).
 ## 10. AI assistant
 
 - `POST /assistant/ask` `{ "question": "ما حكم من نسي الصيام؟", "locale": "ar", "context": { "screen": "quran" } }`
-  → `200 { "answer": "...", "sources": [{ "title", "url" }], "confidence": "high"|"limited", "disclaimer_ar": "...", "request_id": "..." }`.
+  → `200 { "answer": "...", "sources": [{ "title", "url" }], "confidence": "high"|"limited",
+  "disclaimer_ar": "...", "request_id": "...", "cached": true|false, "context_turns": 0..6 }`.
+  The server remembers the conversation: up to the last 6 exchanges (about 1,500 characters of
+  context) go back to the model with each question, so a follow-up like «وما الثاني؟» means
+  something. `context_turns` says how many past exchanges were sent, so the app can show that
+  the answer used them. `cached: true` means the same question was already answered in the same
+  context within 30 days and the stored answer came back without spending a model call.
   The server owns the system prompt: answers only from grounded Islamic sources, refuses to issue
   fatwas, and always says when a question needs a qualified scholar. The model key never reaches the app.
 - `POST /assistant/ask/stream` → `text/event-stream` of `{ "delta": "..." }` chunks, then `{ "done": true, "sources": [...] }`.
