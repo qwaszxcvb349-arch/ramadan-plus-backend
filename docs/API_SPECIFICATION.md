@@ -405,9 +405,12 @@ a server (messages, gifts, friend requests, group activity, group reminders).
 - `status` is the field the app branches on, and it is not the same thing as an error:
   - `"grounded"`: `sources` is non-empty and every source is a verse or a hadith the server
     copied out of its stored corpus. The model chose *which* one; it never wrote the text.
-  - `"declined"`: we had no source we could stand behind, so `answer` is a fixed Arabic sentence
-    saying so (`مفيش عندي مصدر موثوق للسؤال ده. جرّب تسأل صيغة تانية، أو اسأل عالم.`) and
-    `sources` is empty. **This is a correct answer, not a failure.** Render it as an answer, in
+  - `"declined"`: we had no source we could stand behind, so `answer` is one of two fixed Arabic
+    sentences and `sources` is empty. When the corpus has nothing on the subject at all:
+    `مالقيتش عندي مصدر للسؤال ده. جرّب تسأل عن موضوع تاني، أو اسأل عالم.`
+    When sources were found but none of them answered the question:
+    `مش قادر أجاوب على السؤال ده من مصدر موثوق. جرّب تسأل صيغة تانية، أو اسأل عالم.`
+    Render whichever arrives; do not choose between them yourself. **This is a correct answer, not a failure.** Render it as an answer, in
     the same place and style as a grounded one, and do not show a retry button or an error icon.
   - An HTTP error (`503 assistant_unavailable`, `429 rate_limited`, `400`) means something is
     broken or the person is going too fast. That is the only case to show as a problem.

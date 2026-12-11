@@ -37,8 +37,11 @@ const MSG_PROVIDER_DOWN = "المساعد الذكي مش متاح دلوقتي\
  * A decline is not an error: it is the correct answer when we have no source. It comes back as
  * 200 with status "declined", so the app can tell "we do not know" apart from "something broke".
  */
-const DECLINE_MESSAGE =
-  "مفيش عندي مصدر موثوق للسؤال ده. جرّب تسأل صيغة تانية، أو اسأل عالم.";
+// Two sentences, because "rephrase it" is only useful advice when the question was the problem.
+// When the corpus simply has nothing on the subject, telling someone to rephrase sends them round
+// a loop; both are still a 200 with status "declined".
+const DECLINE_NO_SOURCE = "مالقيتش عندي مصدر للسؤال ده. جرّب تسأل عن موضوع تاني، أو اسأل عالم.";
+const DECLINE_REPHRASE = "مش قادر أجاوب على السؤال ده من مصدر موثوق. جرّب تسأل صيغة تانية، أو اسأل عالم.";
 const DISCLAIMER = "هذه إجابة إرشادية وليست فتوى. المسائل الشخصية تحتاج سؤال عالم متخصص.";
 
 export interface AnswerPayload {
@@ -134,7 +137,7 @@ function creditsOf(sources: GroundingSource[]): Credit[] {
 function decline(reason: "no_source" | "insufficient" | "unverified"): AnswerPayload {
   return {
     status: "declined",
-    answer: DECLINE_MESSAGE,
+    answer: reason === "no_source" ? DECLINE_NO_SOURCE : DECLINE_REPHRASE,
     sources: [],
     credits: [],
     confidence: "limited",

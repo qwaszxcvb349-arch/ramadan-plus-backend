@@ -49,25 +49,99 @@ export function queryTokens(question: string, max = 12): string[] {
   return [...seen].slice(0, max);
 }
 
-/** «الصلاة» should find «صلاة»: drop only the definite article, nothing else. */
-export function tokenAlternatives(token: string): string[] {
-  const out = [token];
-  if (token.startsWith("ال") && token.length > 4) out.push(token.slice(2));
-  return out;
+/**
+ * A light Arabic stemmer, not a morphological analyser. Arabic asks the same question in many
+ * shapes («ناسي»، «ناسيًا»، «نسي») and an index that only knows the exact word misses most of
+ * them. Every word is indexed in up to four forms and every query word is tried in the same
+ * forms, strongest first:
+ *
+ *   1.0  the normalised word itself
+ *   0.9  without its definite article
+ *   0.7  light stem: one prefix and one suffix folded away
+ *   0.15 the stem with its internal long vowels and hamza carriers dropped, which is as close to
+ *        a root as this gets without pretending to be one («ناسي» and «نسي» both become «نسي»)
+ *
+ * The weights are why folding too much is survivable: a document that only matches on the folded
+ * form ranks well below one that matches the word itself, and rarity weighting still applies. The
+ * folded form earns little score on purpose: it is there so a word can be *found*, and the rarest
+ * word of a question gets its own search below so a folded match still reaches the model. A form
+ * shorter than three letters is never used, because short forms match everything. Kept identical
+ * to scripts/lib/normalize.mjs, and tests/grounding.test.ts fails if they drift.
+ */
+const PREFIXES = ["وال", "بال", "كال", "فال", "ال", "و", "ف", "ب", "ك", "ل"];
+const SUFFIXES = ["هما", "كما", "ها", "هم", "هن", "كم", "نا", "ات", "ان", "ون", "ين", "يه", "ية", "ه", "ة", "ي", "ك", "ا", "و", "ن", "ت"];
+const WEAK = /[\u0627\u0648\u064A]/;
+const HAMZA_CARRIERS = /[\u0621\u0624\u0626]/g;
+
+/** One prefix and one suffix, never leaving fewer than three letters. */
+export function lightStem(token: string): string {
+  let stem = token;
+  for (const prefix of PREFIXES) {
+    if (stem.startsWith(prefix) && stem.length - prefix.length >= 3) {
+      stem = stem.slice(prefix.length);
+      break;
+    }
+  }
+  for (const suffix of SUFFIXES) {
+    if (stem.endsWith(suffix) && stem.length - suffix.length >= 3) {
+      stem = stem.slice(0, -suffix.length);
+      break;
+    }
+  }
+  return stem;
+}
+
+/** The stem with internal long vowels and hamza carriers dropped: «ناسي» → «نسي». */
+export function fold(stem: string): string {
+  let out = "";
+  for (let i = 0; i < stem.length; i++) {
+    const ch = stem[i] as string;
+    if (WEAK.test(ch) && i < stem.length - 1) continue;
+    if (HAMZA_CARRIERS.test(ch)) continue;
+    out += ch;
+  }
+  return out.length >= 3 ? out : stem;
+}
+
+export interface MatchForm {
+  form: string;
+  weight: number;
+}
+
+export function matchForms(token: string): MatchForm[] {
+  const forms: MatchForm[] = [];
+  const seen = new Set<string>();
+  const add = (form: string, weight: number) => {
+    if (!form || form.length < 3 || seen.has(form)) return;
+    seen.add(form);
+    forms.push({ form, weight });
+  };
+  add(token, 1);
+  if (token.startsWith("\u0627\u0644") && token.length > 4) add(token.slice(2), 0.9);
+  const stemmed = lightStem(token);
+  add(stemmed, 0.7);
+  add(fold(stemmed), 0.15);
+  return forms;
+}
+
+export function indexForms(token: string): string[] {
+  return matchForms(token).map((entry) => entry.form);
 }
 
 /**
- * The text that goes into the search index: the normalised text, then the same text with each
- * word's definite article removed. Indexing both forms is what lets a question say «صيام» and
- * find «الصيام» without guessing at Arabic morphology. Kept identical to scripts/lib/normalize.mjs.
+ * The text that goes into the search index: the normalised text, then every folded form of every
+ * word. Indexing the folds rather than folding the query alone is what keeps the two sides
+ * identical: one function decides what a word looks like, for the corpus and for the question.
  */
 export function indexText(input: string): string {
   const normalised = normalizeArabic(input);
-  const stripped = normalised
-    .split(" ")
-    .map((token) => (token.startsWith("\u0627\u0644") && token.length > 4 ? token.slice(2) : token))
-    .join(" ");
-  return normalised === stripped ? normalised : `${normalised} ${stripped}`;
+  const extras: string[] = [];
+  for (const token of normalised.split(" ")) {
+    if (token.length < 3) continue;
+    for (const form of indexForms(token)) if (form !== token) extras.push(form);
+  }
+  const unique = [...new Set(extras)];
+  return unique.length ? `${normalised} ${unique.join(" ")}` : normalised;
 }
 
 /**
@@ -135,6 +209,9 @@ export interface SearchOptions {
 // the model, and small enough that a grounded prompt stays around 1,500 tokens.
 const DEFAULT_LIMITS = { quran: 8, hadith: 8, pool: 40 };
 
+/** How many extra sources coverage may add on top of the ranked list. */
+const COVERAGE_EXTRA = 5;
+
 export function creditFor(source: { source: string; source_url: string; notice: string }): Credit {
   return { required: true, label: source.source, url: source.source_url, notice: source.notice };
 }
@@ -182,7 +259,7 @@ function rowToHadith(row: any): HadithSource {
 /** The MATCH expression: every term, or its article-less form, as a prefix. */
 export function ftsQuery(tokens: string[]): string {
   const terms = new Set<string>();
-  for (const token of tokens) for (const alt of tokenAlternatives(token)) terms.add(alt);
+  for (const token of tokens) for (const form of matchForms(token)) terms.add(form.form);
   return [...terms].map((term) => `"${term}"*`).join(" OR ");
 }
 
@@ -245,24 +322,92 @@ async function searchKind(
   const floor = Math.max(1, Math.ceil(tokens.length / 2) - 1);
   const scored = (candidates.results ?? [])
     .map((row) => {
-      const hits = tokens.filter((token) => tokenAlternatives(token).some((alt) => row.body.includes(alt)));
-      const weight = hits.reduce((sum, token) => sum + (weights.get(token) ?? 1), 0);
-      return { id: row.doc, matched: hits.length, weight, score: row.score };
+      const hit: string[] = [];
+      const forms = new Map<string, string[]>();
+      let weight = 0;
+      for (const token of tokens) {
+        let best = 0;
+        const matchedForms: string[] = [];
+        for (const form of matchForms(token)) {
+          if (!row.body.includes(form.form)) continue;
+          matchedForms.push(form.form);
+          best = Math.max(best, form.weight);
+        }
+        if (best > 0) {
+          hit.push(token);
+          forms.set(token, matchedForms);
+          weight += (weights.get(token) ?? 1) * best;
+        }
+      }
+      return { id: row.doc, matched: hit.length, hit, forms, weight, score: row.score };
     })
     .filter((row) => row.matched >= floor)
-    .sort((a, b) => b.weight - a.weight || a.score - b.score)
-    .slice(0, limit);
-  if (!scored.length) return [];
+    .sort((a, b) => b.weight - a.weight || a.score - b.score);
 
-  const placeholders = scored.map(() => "?").join(",");
+  // Coverage: the best document for every word of the question gets in front of the model, even
+  // when it matches only that word. Ranking alone buries the specific verse or hadith under
+  // documents that match two common words, which is how «أفطر ناسيًا» lost Bukhari 1933.
+  // Diversity: at most two documents may share the same set of matched words. Without it the list
+  // fills with near-duplicates that happen to contain the same two common words, and a document
+  // matching one specific word never gets in front of the model at all.
+  const selected: typeof scored = [];
+  const signatures = new Map<string, number>();
+  for (const row of scored) {
+    const signature = [...row.hit].sort().join("|");
+    const used = signatures.get(signature) ?? 0;
+    if (used >= 2) continue;
+    signatures.set(signature, used + 1);
+    selected.push(row);
+    if (selected.length >= limit) break;
+  }
+  if (selected.length < limit) {
+    for (const row of scored) {
+      if (selected.length >= limit) break;
+      if (selected.some((entry) => entry.id === row.id)) continue;
+      selected.push(row);
+    }
+  }
+  const chosen = new Set(selected.map((row) => row.id));
+  const byRarity = [...tokens].sort((a, b) => (weights.get(b) ?? 0) - (weights.get(a) ?? 0));
+  let added = 0;
+  const take = (row: (typeof scored)[number] | undefined) => {
+    if (!row || chosen.has(row.id) || added >= COVERAGE_EXTRA) return;
+    chosen.add(row.id);
+    selected.push(row);
+    added += 1;
+  };
+  // The rarest word of a question is the most specific thing the person said, and a document that
+  // matches only that word can still be the answer: «ناسيًا» in the question, «نسي» in the hadith.
+  // Its five best matches get in front of the model regardless of how the rest of the question
+  // scores, which is what a ranked list alone would bury.
+  const rarest = byRarity[0];
+  if (rarest) {
+    const own = await env.DB.prepare(
+      `SELECT doc FROM grounding_search WHERE grounding_search MATCH ? AND kind = ? ORDER BY bm25(grounding_search) LIMIT ?`,
+    )
+      .bind(ftsQuery([rarest]), kind, COVERAGE_EXTRA + 1)
+      .all<{ doc: string }>();
+    for (const row of own.results ?? []) {
+      if (added >= COVERAGE_EXTRA) break;
+      take(scored.find((entry) => entry.id === row.doc));
+    }
+  }
+  // Then, any word of the question that nothing selected matches at all.
+  for (const token of byRarity) {
+    if (selected.some((row) => row.hit.includes(token))) continue;
+    take(scored.find((row) => !chosen.has(row.id) && row.hit.includes(token)));
+  }
+  if (!selected.length) return [];
+
+  const placeholders = selected.map(() => "?").join(",");
   const table = kind === "quran" ? "grounding_quran" : "grounding_hadith";
   const rows = await env.DB.prepare(`SELECT * FROM ${table} WHERE id IN (${placeholders})`)
-    .bind(...scored.map((row) => row.id))
+    .bind(...selected.map((row) => row.id))
     .all<any>();
   const byId = new Map<string, any>((rows.results ?? []).map((row) => [row.id, row]));
 
   const hits: (QuranHit | HadithHit)[] = [];
-  for (const entry of scored) {
+  for (const entry of selected) {
     const row = byId.get(entry.id);
     if (!row) continue;
     if (kind === "quran") hits.push({ ...rowToQuran(row), matched: entry.matched });

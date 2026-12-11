@@ -5,6 +5,7 @@ import {
   QURAN_NOTICE,
   extractQuotes,
   indexText,
+  matchForms,
   normalizeArabic,
   queryTokens,
   searchGrounding,
@@ -12,6 +13,7 @@ import {
 } from "../src/lib/grounding";
 import * as ingestNormalize from "../scripts/lib/normalize.mjs";
 import {
+  HADITH_4525,
   HADITH_65272,
   HADITH_65272_EXPLANATION,
   QURAN_2_183,
@@ -36,6 +38,9 @@ describe("normalisation", () => {
       expect(normalizeArabic(sample)).toBe(ingestNormalize.normalizeArabic(sample));
       expect(indexText(sample)).toBe(ingestNormalize.indexText(sample));
       expect(queryTokens(sample)).toEqual(ingestNormalize.queryTokens(sample));
+      for (const token of normalizeArabic(sample).split(" ")) {
+        expect(matchForms(token)).toEqual(ingestNormalize.matchForms(token));
+      }
     }
   });
 
@@ -50,6 +55,14 @@ describe("retrieval", () => {
     const ids = result.quran.map((hit) => hit.id);
     expect(ids).toContain("q:2:183");
     expect(ids).toContain("q:2:184");
+  });
+
+  it("finds the hadith that answers the question even when the wording differs", async () => {
+    // «ناسيًا» in the question, «نسي» in the hadith. Only the folded form connects them, and this
+    // case is the reason the stemmer exists.
+    const result = await searchGrounding(env, "ما حكم من أفطر ناسيا في رمضان؟");
+    expect(result.hadith.map((hit) => hit.id)).toContain("h:4525");
+    expect(HADITH_4525).not.toContain("ناسيا");
   });
 
   it("returns the stored text byte for byte, with its grade and credit", async () => {

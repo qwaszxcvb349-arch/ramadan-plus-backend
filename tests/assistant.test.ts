@@ -78,7 +78,7 @@ describe("assistant", () => {
     expect(res.body.status).toBe("declined");
     expect(res.body.decline_reason).toBe("unverified");
     expect(res.body.sources).toEqual([]);
-    expect(res.body.answer).toContain("مفيش عندي مصدر موثوق");
+    expect(res.body.answer).toContain("مش قادر أجاوب على السؤال ده من مصدر موثوق");
   });
 
   it("declines without calling the model when the corpus has nothing", async () => {
@@ -183,7 +183,7 @@ describe("assistant", () => {
 
   it("keeps the decline in history as a decline, not as an error", async () => {
     const user = await newUser("أ");
-    const res = await api("/assistant/ask", { token: user.token, body: { question: "كيف أتعلم قيادة السيارة؟" } });
+    const res = await api("/assistant/ask", { token: user.token, body: { question: "من هو مخترع التلفاز؟" } });
     expect(res.body.status).toBe("declined");
     const history = await api("/assistant/history", { token: user.token });
     expect(history.status).toBe(200);

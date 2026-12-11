@@ -19,6 +19,11 @@ export const QURAN_FIXTURES = [
   { id: "q:2:184", surah: 2, ayah: 184, surah_name: "البقرة", text: QURAN_2_184 },
 ];
 
+/** The hadith that answers «ما حكم من أفطر ناسيًا؟»: its text says «نسي», not «ناسيًا». */
+export const HADITH_4525 = "عَنْ أَبِي هُرَيْرَةَ رَضِيَ اللهُ عَنْهُ قَالَ: قَالَ رَسُولُ اللهِ صَلَّى اللهُ عَلَيْهِ وَسَلَّمَ: «مَنْ نَسِيَ وَهُوَ صَائِمٌ، فَأَكَلَ أَوْ شَرِبَ، فَلْيُتِمَّ صَوْمَهُ، فَإِنَّمَا أَطْعَمَهُ اللهُ وَسَقَاهُ».";
+
+export const HADITH_4525_EXPLANATION = "بَيَّنَ النبيُّ صلى الله عليه وسلم أنَّ مَن أَكَلَ أو شرب ناسيًا وهو في صوم فريضة أو تطوّع فلْيُتمّ صومَه ولا يُفطر؛ لأنه لم يَتَقَصَّد الفطر، وإنما هو رِزْقٌ ساقَه الله إليه وأطعمه وسَقَاه.";
+
 export const HADITH_FIXTURES = [
   {
     id: "h:65272",
@@ -29,6 +34,16 @@ export const HADITH_FIXTURES = [
     attribution: "رواه البخاري",
     text: HADITH_65272,
     explanation: HADITH_65272_EXPLANATION,
+  },
+  {
+    id: "h:4525",
+    hadeeth_enc_id: "4525",
+    collection: "صحيح البخاري",
+    number: "1933",
+    grade: "صحيح",
+    attribution: "متفق عليه",
+    text: HADITH_4525,
+    explanation: HADITH_4525_EXPLANATION,
   },
 ];
 

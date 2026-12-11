@@ -107,10 +107,71 @@ below them. Measured on the deployed service with `ما حكم صيام المر
 ayat are now 2:196, 2:185, 5:95, 2:183, 2:187, 48:17, 2:184, 24:61: the verses that answer the
 question are in front of the model.
 
+### Morphology: one word, many shapes
+
+Arabic asks the same question in many shapes, and an index that only knows the exact word misses
+most of them. Every word is therefore indexed in up to four forms, and every query word is tried
+in the same four, strongest first:
+
+| weight | form | example |
+|---|---|---|
+| 1.0 | the normalised word | «ناسي» |
+| 0.9 | without its definite article | «الصيام» → «صيام» |
+| 0.7 | light stem: one prefix and one suffix folded | «فصيام» → «صيام»، «ناسيًا» → «ناسي» |
+| 0.15 | the stem with internal long vowels and hamza carriers dropped | «ناسي» → «نسي» |
+
+The folds are written into the index by the same function the query goes through, so the two sides
+cannot disagree about what a word looks like, and the original form stays searchable, so an exact
+phrase still matches exactly. A form shorter than three letters is never used.
+
+The folded form earns almost no score on purpose. It exists so a word can be *found*, and the
+rarest word of a question gets its own search (its five best matches) plus a diversity rule (at
+most two documents may share the same set of matched words), so a document that matches only one
+specific word still reaches the model.
+
+**What it fixed, measured.** «ناسيا» alone now retrieves صحيح البخاري 1933, the hadith that
+answers a question about breaking the fast by forgetfulness, at position 4 of the hadith list;
+before the stemmer that hadith was unreachable from that word.
+
+**What it did not fix, measured.** The full question «ما حكم من أفطر ناسيًا في رمضان؟» still
+declines. That hadith matches one word of four, while about ten others match two, so it sits 37th
+of roughly 40 lexical matches. Four mechanisms were tried and measured against it (fold weight,
+per-word coverage, rarest-word search, signature diversity); none reached it without being tuned
+specifically to that sentence, which is the kind of tuning that makes a search engine worse
+everywhere else. The honest options if that phrasing matters: widen the hadith window from eight
+to twenty (a real token cost on the shared key), add embeddings (a provider decision), or accept
+the decline.
+
+**What it cost, measured.** On «ما حكم صيام المريض في رمضان؟» the top eight ayat changed from
+2:196, 2:185, 5:95, 2:183, 2:187, 48:17, 2:184, 24:61 to 2:196, 2:185, 5:95, 4:92, 2:183, 48:17,
+24:61, 8:49. 4:92 contains «فصيام» and 8:49 contains «مرض», both legitimately reached through the
+folds, and both less relevant than 2:184 and 2:187 which they displaced. The answer still cites
+2:183 and 2:185, so the person sees the right verses, but the tail of the list is noisier.
+
 Known limitation, stated rather than hidden: ranking is still lexical, so a verse that shares the
 right rare word can outrank the verse that means the right thing. Nothing here understands
 meaning, which is why the model is asked to choose and why an empty or poor candidate list ends in
 a decline rather than in prose from memory.
+
+### Re-measuring when the corpus grows
+
+Everything above was tuned against 6,236 ayat and 1,840 hadith, and it will drift when those
+numbers change. When the corpus grows, re-run these and compare against the numbers in this
+document, in this order:
+
+1. **Retrieval shape**: `GET /v1/references/search` with a fixed set of questions, printing the
+   ids and `matched` counts. Ten questions is enough: five about fasting, three about prayer, two
+   with no answer in the corpus. Save the output before and after and diff it. A change in the
+   top three is worth a look; a change in the tail is usually noise.
+2. **The decline rate**: how often the assistant answers "no source" for questions the corpus
+   should cover. It should fall as the corpus grows; if it rises, the floor or the limits are
+   wrong for the new size.
+3. **Rarity weighting**: the `log((N + 1) / (df + 0.5))` weights depend on N, which the Worker
+   reads once per isolate from `count(*)` over both tables. That is deliberate: it follows the
+   corpus. What does not follow is the three-letter minimum on folded forms and the
+   at-most-two-per-signature diversity rule. If precision gets worse, tighten those first.
+4. **The fabricated-hadith test** must keep passing at every step. If it ever fails, stop: that is
+   the guarantee the whole design exists for.
 
 ## 4. Answer contract
 
