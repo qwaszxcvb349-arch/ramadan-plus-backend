@@ -284,7 +284,8 @@ the corpus is embedded once with Workers AI `@cf/baai/bge-m3` (1,024 dimensions)
 int8 with a per-vector scale (1 KB a row), and used to reorder the lexical candidates.
 
 **Measured, not estimated.** The one-time pass over 8,076 documents (6,236 ayat + 1,840 hadith)
-cost 1,903,847 input tokens and **2,045.85 Neurons** in 223 requests, read from Cloudflare's own
+cost 1,903,847 input tokens and **2,045.85 Neurons** in 223 requests (about 36 documents a request,
+which is the batch size to copy for the next corpus), read from Cloudflare's own
 analytics for the account: about a fifth of the 10,000 Neurons a day the free plan allows. The
 first estimate was 750-970 Neurons, so the real number is 2.1x it. Two reasons: Arabic runs about
 1.24 tokens a character through this API, because a request pads every text to the longest one, and
@@ -308,8 +309,11 @@ both failed:
   question's words are generic and the hadith says «نسي».
 
 What runs now: the index's first eight picks per kind always go to the model in the index's order,
-and up to four more slots are filled from the union of both stages by 0.8 cosine + 0.2 word
-coverage, capped at twelve per kind. The index guarantees the verses a fiqh question is about; the
+and up to two more slots are filled from the union of both stages by 0.8 cosine + 0.2 word
+coverage, ten per kind. At ten, the Bukhari 1933 hadith is the eleventh hadith by the mix, so
+«ما حكم من أفطر ناسيًا في رمضان؟» no longer reaches it and declines; at twelve it was eighth of
+twelve and the answer grounded. That trade is Ahmed's to settle, and the constant is
+`FILLED_BY_MIX` next to `LEXICAL_GUARANTEED`. The index guarantees the verses a fiqh question is about; the
 vector adds the source whose wording the question does not share.
 
 **When the embedding is unavailable** (no binding, a failed call, a spent allowance) retrieval
@@ -323,6 +327,16 @@ still read in one D1 call per question at the new size, and the two named cases 
 case «كيف أتعلم البرمجة من الصفر؟» (which must keep declining). `scripts/retrieval-probe.mjs`
 prints the lexical and vector rankings side by side for any question, so a weight can be checked
 without deploying.
+
+**Re-attribution in the guard.** When the model types a correct quotation next to the wrong
+reference, the guard looks for that quotation in the other sources offered for this question. If
+exactly one contains it, the citation is corrected to that source and the answer is accepted; if
+none does, the answer is refused as before, and if more than one does, it is refused as ambiguous.
+The search never goes beyond what retrieval offered, so a fabrication cannot find a home, and the
+promise is unchanged: what the app shows under a reference is that source's own text. Every
+re-attribution logs `assistant_cite_reattributed` with the cited ids and the id it was attributed
+to; if that line shows up on a third of answers, the prompt is too big and the prompt is what
+should change.
 
 **The query log.** Every answer logs `assistant_retrieval` with the question, the ids the model was
 shown, the status and the decline reason. A decline can then be read correctly later: retrieval

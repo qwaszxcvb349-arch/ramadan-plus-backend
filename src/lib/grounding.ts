@@ -228,10 +228,12 @@ const LEXICAL_WEIGHT = 0.2;
  * (Bukhari 1933) in front of the model when the index ranks it below its first eight.
  */
 const LEXICAL_GUARANTEED = 8;
+/** How many of the ten slots the union of both stages may fill beyond the index's own eight. */
+const FILLED_BY_MIX = 2;
 
 // Eight of each: enough that a verse matching one rare term but ranking low is still in front of
 // the model, and small enough that a grounded prompt stays around 1,500 tokens.
-const DEFAULT_LIMITS = { quran: 12, hadith: 12, pool: 40 };
+const DEFAULT_LIMITS = { quran: 10, hadith: 10, pool: 40 };
 
 /** How many extra sources coverage may add on top of the ranked list. */
 const COVERAGE_EXTRA = 5;
@@ -510,6 +512,7 @@ export function mergeRanked<T extends { id: string }>(
   limit: number,
 ): T[] {
   const guaranteed = lexical.slice(0, Math.min(LEXICAL_GUARANTEED, limit));
+  const fillSlots = Math.min(FILLED_BY_MIX, Math.max(0, limit - guaranteed.length));
   const chosen = new Set(guaranteed.map((hit) => hit.id));
   const lexicalPosition = new Map(
     lexical.map((hit, index) => [hit.id, lexical.length > 1 ? 1 - index / (lexical.length - 1) : 1]),
@@ -526,10 +529,11 @@ export function mergeRanked<T extends { id: string }>(
   const seen = new Set<string>();
   const filled: T[] = [];
   for (const hit of rest) {
+    if (filled.length >= fillSlots) break;
     if (seen.has(hit.id)) continue;
     seen.add(hit.id);
     filled.push(hit);
-    if (guaranteed.length + filled.length >= limit) break;
+    if (filled.length >= fillSlots) break;
   }
   return [...guaranteed, ...filled];
 }
@@ -689,12 +693,43 @@ export async function verifyGroundedAnswer(
 
   // A quote may match the hadith text or the source's own explanation: both are the source's
   // words, verbatim. What it may never do is match nothing.
-  const corpus = sources.map((source) =>
-    normalizeArabic(source.type === "hadith" && source.explanation ? `${source.text} ${source.explanation}` : source.text),
-  );
-  for (const quote of extractQuotes(value.answer)) {
-    if (!corpus.some((text) => text.includes(quote))) {
-      return { ok: false, reason: "quote_not_in_corpus", detail: quote.slice(0, 60) };
+  const sourceText = (source: GroundingSource): string =>
+    normalizeArabic(source.type === "hadith" && source.explanation ? `${source.text} ${source.explanation}` : source.text);
+  const corpus = sources.map(sourceText);
+  const quotes = extractQuotes(value.answer);
+  const unmatched = quotes.filter((quote) => !corpus.some((text) => text.includes(quote)));
+
+  // Re-attribution, and nothing wider than it. When the model typed a correct quotation next to
+  // the wrong reference, the quotation is still one of the offered sources' own words: it is
+  // added to the sources under the one id that contains it, so a citation slip does not turn a
+  // correct answer into a decline. A quotation found in none of the offered sources is a
+  // fabrication and still refuses, and a quotation found in more than one is ambiguous and also
+  // refuses. Only the sources offered for this question are searched, never the whole corpus.
+  const reattributed: string[] = [];
+  if (unmatched.length) {
+    const cited = new Set(sources.map((source) => source.id));
+    const offeredIds = (options.candidates ?? []).filter((id) => !cited.has(id));
+    const others: GroundingSource[] = [];
+    for (const id of offeredIds) {
+      const source = await getGroundingSource(env, id);
+      if (source) others.push(source);
+    }
+    for (const quote of unmatched) {
+      const holders = others.filter((source) => sourceText(source).includes(quote));
+      if (holders.length !== 1) {
+        return { ok: false, reason: "quote_not_in_corpus", detail: quote.slice(0, 60) };
+      }
+      const holder = holders[0]!;
+      if (!sources.some((source) => source.id === holder.id)) sources.push(holder);
+      reattributed.push(holder.id);
+      console.log(
+        JSON.stringify({
+          event: "assistant_cite_reattributed",
+          cited: [...cited],
+          attributed_to: holder.id,
+          quote: quote.slice(0, 60),
+        }),
+      );
     }
   }
   return { ok: true, answer: value.answer.trim(), sources };

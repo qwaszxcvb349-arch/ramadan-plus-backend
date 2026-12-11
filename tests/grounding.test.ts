@@ -168,6 +168,48 @@ describe("the guard", () => {
     expect(outcome).toEqual({ ok: false, reason: "quote_not_in_corpus", detail: expect.any(String) });
   });
 
+  it("re-attributes a correct quotation to the offered source that contains it", async () => {
+    // The model quoted 2:184's words but typed 2:183 next to them. The words are one of the
+    // offered sources' own, so the citation is corrected to that source instead of refusing.
+    const misCited = {
+      answer: "يقول الله تعالى: «فمن كان منكم مريضا أو على سفر فعدة من أيام أخر».",
+      cites: ["q:2:183"],
+      insufficient: false,
+    };
+    const outcome = await verifyGroundedAnswer(env, misCited, { candidates: ["q:2:183", "q:2:184"] });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.sources.map((source) => source.id).sort()).toEqual(["q:2:183", "q:2:184"]);
+    const attributed = outcome.sources.find((source) => source.id === "q:2:184")!;
+    expect(attributed.text).toBe(QURAN_2_184);
+  });
+
+  it("still refuses the invented hadith when the quotation is in none of the offered sources", async () => {
+    // Re-attribution must never rescue a fabrication, even with every source in front of it.
+    const fabricated = {
+      answer: "قال النبي ﷺ: «من قرأ سورة الإخلاص يوم الجمعة بنى الله له قصرا في الجنة» رواه البخاري.",
+      cites: ["h:65272"],
+      insufficient: false,
+    };
+    const outcome = await verifyGroundedAnswer(env, fabricated, {
+      candidates: ["h:65272", "h:4525", "q:2:183", "q:2:184"],
+    });
+    expect(outcome).toEqual({ ok: false, reason: "quote_not_in_corpus", detail: expect.any(String) });
+  });
+
+  it("does not re-attribute to a source that was not offered for this question", async () => {
+    const ambiguous = {
+      answer: "قال الله تعالى: «إن كنتم تعلمون».",
+      cites: ["q:2:183"],
+      insufficient: false,
+    };
+    const outcome = await verifyGroundedAnswer(env, ambiguous, { candidates: ["q:2:183"] });
+    // 2:184 contains these words, but it was not offered for this question, so the guard does not
+    // reach for it: re-attribution never searches beyond what retrieval put in front of the model.
+    expect(outcome.ok).toBe(false);
+    expect(outcome).toMatchObject({ reason: "quote_not_in_corpus" });
+  });
+
   it("refuses a citation that is not in the corpus", async () => {
     const outcome = await verifyGroundedAnswer(
       env,
