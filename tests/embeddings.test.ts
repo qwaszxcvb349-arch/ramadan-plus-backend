@@ -128,6 +128,9 @@ describe("deployment configuration", () => {
       text
         .split("\n")
         .filter((line) => !/^\s*\[ai\]\s*$/.test(line) && !/^binding = "AI"\s*$/.test(line))
+        .filter((line) => !line.startsWith("# Counters in D1 in the tests"))
+        .filter((line) => !line.startsWith("# kept there would read"))
+        .filter((line) => !line.startsWith('RATE_LIMIT_STORE = "d1"'))
         .filter((line) => !line.startsWith("# Generated from wrangler.toml") && !line.startsWith("# external AI worker"))
         .filter((line) => !line.startsWith("# call fails rather than billing") && !line.startsWith("# Workers AI, used only"))
         .filter((line) => !line.startsWith("# tests/config.test.ts fails"))

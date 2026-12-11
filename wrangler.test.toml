@@ -28,6 +28,9 @@ tag = "v1"
 new_sqlite_classes = ["Inbox"]
 
 [vars]
+# Counters in D1 in the tests: the test runtime starts a fresh Cache API per request, so a counter
+# kept there would read 1 every time and the limits would never fire.
+RATE_LIMIT_STORE = "d1"
 ENVIRONMENT = "production"
 ACCESS_TOKEN_TTL_SECONDS = "1800"
 REFRESH_TOKEN_TTL_SECONDS = "5184000"

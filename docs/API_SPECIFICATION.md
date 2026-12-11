@@ -84,6 +84,15 @@ Guest account so the app works before sign-in.
 ```
 → `201 { "user": User, "tokens": Tokens }`
 
+**Call this exactly once per install and never again: a second call with the same `device_id`
+creates a second account and abandons the first, with its points, friends and messages. Measured,
+not assumed, and covered by a test and by the contract check.** Persist the flag before the call, not
+after it, and treat a stored account as the only reason not to call it.
+
+A 503 with `code: "storage_exhausted"` is not a failure of this endpoint: it carries `retry_at` and
+`retryable: true`, and it means the database's daily write allowance is spent. Show it as its own
+state with the time to come back, never as a generic error with a retry button that will fail again.
+
 ### POST /auth/google
 Android Google Sign-In: send the ID token from `GoogleSignInAccount.idToken`.
 

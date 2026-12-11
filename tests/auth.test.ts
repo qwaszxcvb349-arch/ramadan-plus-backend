@@ -142,6 +142,21 @@ describe("guest accounts", () => {
     expect(second.body.user.id).not.toBe(first.body.user.id);
   });
 
+  it("counts requests in the cache, so the per-user limits still fire without a row write each", async () => {
+    // The cache path as it runs in production, exercised inside one request: the suite itself counts
+    // in D1 because the test runtime starts a fresh cache per request.
+    const { enforceRateLimit } = await import("../src/lib/ratelimit");
+    const { env } = await import("cloudflare:test");
+    const cacheEnv = { ...env, RATE_LIMIT_STORE: "cache" } as any;
+    const subject = `cache-subject-${Date.now()}`;
+    await enforceRateLimit(cacheEnv, "probe", subject, 2, 60);
+    await enforceRateLimit(cacheEnv, "probe", subject, 2, 60);
+    await expect(enforceRateLimit(cacheEnv, "probe", subject, 2, 60)).rejects.toMatchObject({
+      code: "rate_limited",
+      status: 429,
+    });
+  });
+
   it("answers a spent database allowance with a code a client can act on, not a bare 500", async () => {
     const { storageExhausted } = await import("../src/lib/http");
     const mapped = storageExhausted(
