@@ -259,6 +259,11 @@ user may add, and no endpoint exposes it in v1.
 - `GET /groups/{group_id}` → `Group` (members only).
 - `PATCH /groups/{group_id}` `{ name?, description?, avatar_media_id?, join_code_rotate?: true }` → admin/owner only.
 - `POST /groups/join` `{ "join_code": "..." }` → `200 Group`; `409` if already a member.
+- `GET /groups/invites` → the invites addressed to me that I have not answered:
+  `{ "items": [{ "id", "group": { "id", "name", "avatar_url", "member_count" },
+  "inviter": { "id", "display_name", "avatar_url" }, "created_at" }], "next_cursor": null }`.
+  Newest first, answered invites gone from the list. This is the list a client reads before
+  `POST /groups/invites/{invite_id}/accept`; a notification is not a place to read state from.
 - `POST /groups/{group_id}/invites` `{ "user_ids": ["..."] }` → `201 { "created": ["invite_id", ...] }`
   (invites appear as `group_invite` notifications; invited user accepts with
   `POST /groups/invites/{invite_id}/accept`).
@@ -275,6 +280,9 @@ user may add, and no endpoint exposes it in v1.
 - `DELETE /groups/{group_id}` → owner only, `204`.
 - `POST /groups/{group_id}/reminders` `{ "text", "scheduled_at", "repeat": "none"|"daily" }` → admin only.
 - `GET /groups/{group_id}/leaderboard` → members ordered by points earned inside the group window.
+- `GET /groups/{group_id}/challenges` → `{ "items": [Challenge & { "participant_count", "joined" }], "next_cursor": null }`
+  for any member, newest first. `joined` is whether the caller is a participant, so one call draws
+  the whole challenges screen. A non-member gets `404`, not an empty list.
 - `POST /groups/{group_id}/challenges` `{ "title", "description", "target_type": "quran_pages"|"fajr_days"|"deeds"|"adhkar", "target_value", "starts_at", "ends_at" }` → `201 Challenge` (admin).
 - `POST /challenges/{challenge_id}/join` → `201`; `GET /challenges/{challenge_id}` → progress of all participants.
 - Group khatma: `POST /groups/{group_id}/khatma` `{ "pages_per_member"?: number }` → splits the 604 pages across members and returns each member's range; `GET /groups/{group_id}/khatma` → progress.
@@ -353,7 +361,9 @@ Permissions enforced server-side, all covered by tests:
   Server verifies the real content type from magic bytes, not the client's header.
   → `201 Media { id, kind, mime_type, byte_size, width, height, duration_ms, url, created_at }`.
 - `GET /media/{media_id}` → `302` to a short-lived signed URL (5 min), or the bytes directly.
-  Authorization: owner, or a member of a conversation that contains a message referencing it.
+  Authorization: owner, a member of a conversation that contains a message referencing it, anyone
+  signed in for a user avatar, or a member of the group for a group avatar. A removed group member
+  loses the group avatar in the same request that removes them from the roster.
 - Media over the limit: `413`. Wrong type: `415`. Daily quota exceeded: `429`.
 
 ### Gifts

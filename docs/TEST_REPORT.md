@@ -2,19 +2,20 @@
 
 Command: `npm test` (vitest with `@cloudflare/vitest-pool-workers`).
 Runtime: the real Workers runtime (workerd) with a real D1 database. Not mocks, not Node.
-Result at the time of writing: **79 passed, 0 failed** (10 files).
+Result at the time of writing: **138 passed, 0 failed** (14 files).
 
 | file | covers |
 |---|---|
-| `tests/security.test.ts` (15) | conversation access, non-member 404, removed group member loses history, admin cannot remove owner, only sender deletes, blocks, search hiding, reserved/taken usernames, points amount ignored + replay, unknown points kind, media type/size/authorization, token rejection, refresh reuse revocation |
+| `tests/security.test.ts` (16) | conversation access, non-member 404, removed group member loses history, admin cannot remove owner, only sender deletes, blocks, search hiding, reserved/taken usernames, points amount ignored + replay, unknown points kind, media type/size/authorization, a group avatar served to members and taken away from a removed one, token rejection, refresh reuse revocation |
 | `tests/chat.test.ts` (7) | per-conversation seq, newest-first listing, idempotent resend, unread counts, cursor pagination, per-conversation search, foreign media rejected |
 | `tests/auth.test.ts` (7) | Google ID token: valid, wrong key, wrong audience, expired; email register/login/wrong password; no hash or salt in any profile response |
 | `tests/worship.test.ts` (12) | 30 stable deeds per day, single credit per deed, extra-deed swap, Fajr once per day + streak, future date refused, Quran progress last-write-wins, khatma completion issues a certificate, gifts only between friends; retired deeds: both fields on every item, a retired deed renders its own words and its successor, no swap into a retired deed, and the 0009 reseed moves what it can and leaves the rest |
 | `tests/points.test.ts` (4) | award table, level thresholds, accumulation with transaction log, khatma bonus once per plan |
 | `tests/deeds.test.ts` (15) | 45 live deeds, the catalogue hashed byte for byte against the plan, 45 retired deeds, no id in both, every successor points at a live deed with a reason, exactly 21 successors and 24 none, the code mapping equals migration 0009 row for row, lookup marks live against retired, 30 per day, only live ids assigned, deterministic, all 45 covered in 3 days, different per user |
 | `tests/assistant.test.ts` (9) | a grounded answer carries the stored text and its credit; the retrieved sources are in the prompt; a fabricated hadith is refused and comes back as a decline; nothing retrieved means no model call at all; provider failure returns 503, not a fake answer; the daily cap; memory across a follow-up; the cache; a decline is stored in history as a decline |
-| `tests/groups.test.ts` (2) | inviting a stranger is refused with 403 and creates nothing; a second pending invite and an invite to an existing member are both 409 |
+| `tests/groups.test.ts` (4) | inviting a stranger is refused with 403 and creates nothing; a second pending invite and an invite to an existing member are both 409; the pending-invite list shows the invite with its group and inviter and drops it once answered; a group challenge created on one phone is listed to every member with participant count and joined flag, and 404s for an outsider |
 | `tests/grounding.test.ts` (20) | the worker and the ingest script normalise identically; retrieval finds the fasting ayat for a question about fasting while ill and returns the stored text byte for byte with its grade and credit; an unrelated question returns nothing at all; the references endpoint carries the Tanzil and HadeethEnc notices; **a fabricated hadith with a real reference is refused** (`quote_not_in_corpus`), as are an unknown id, an id retrieval never offered, an answer with no citations and a malformed answer; a grounded answer passes and its source text is the corpus's own; the per-IP limit on the references endpoints |
+| `tests/rewards.test.ts` (6) | a fresh account has only the rewards whose rule is "none"; a points total grants the badge, title and frame once and re-reading keeps the first earned_at; the Fajr 30 certificate is issued once with a server-derived serial and cannot be issued twice; one person's titles and certificates stay out of another's view; a chosen title and frame are stored, a null clears the choice without taking the reward away, and an unearned one is 403 |
 | `tests/realtime.test.ts` (2) | WebSocket upgrade refused without a valid token; a message sent over REST reaches the other member's open socket as `message.new` |
 
 ## Live checks against the deployed service

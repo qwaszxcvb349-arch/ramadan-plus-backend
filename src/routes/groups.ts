@@ -127,6 +127,47 @@ groupRoutes.get("/groups", requireAuth, async (c) => {
   return c.json({ items, next_cursor: null });
 });
 
+/**
+ * The invites this person has not answered yet.
+ *
+ * Without this an invite exists only as a notification, and a client with no notification centre
+ * has nowhere to read it: the recipient cannot accept what it cannot list. Registered before
+ * `/groups/:id`, or the router would read "invites" as a group id.
+ */
+groupRoutes.get("/groups/invites", requireAuth, async (c) => {
+  const { user } = auth(c);
+  const rows = await c.env.DB.prepare(
+    `SELECT gi.id, gi.created_at, g.id AS group_id, g.name, g.avatar_media_id,
+            u.id AS inviter_id, u.display_name AS inviter_name, u.avatar_media_id AS inviter_avatar_media_id,
+            (SELECT COUNT(*) FROM group_members m WHERE m.group_id = g.id) AS member_count
+       FROM group_invites gi
+       JOIN groups g ON g.id = gi.group_id
+       JOIN users u ON u.id = gi.inviter_id
+      WHERE gi.invitee_id = ? AND gi.status = 'pending'
+      ORDER BY gi.created_at DESC`,
+  )
+    .bind(user.id)
+    .all<any>();
+  return c.json({
+    items: rows.results.map((row: any) => ({
+      id: row.id,
+      group: {
+        id: row.group_id,
+        name: row.name,
+        avatar_url: mediaUrl(c, row.avatar_media_id),
+        member_count: row.member_count,
+      },
+      inviter: {
+        id: row.inviter_id,
+        display_name: row.inviter_name,
+        avatar_url: mediaUrl(c, row.inviter_avatar_media_id),
+      },
+      created_at: row.created_at,
+    })),
+    next_cursor: null,
+  });
+});
+
 groupRoutes.get("/groups/:id", requireAuth, async (c) => {
   const { user } = auth(c);
   return c.json(await groupView(c, c.req.param("id"), user.id));
@@ -395,6 +436,47 @@ groupRoutes.post("/groups/:id/challenges", requireAuth, async (c) => {
     });
   }
   return c.json({ id, ...body }, 201);
+});
+
+/**
+ * Every challenge this group has, newest first, for any member.
+ *
+ * Creating a challenge notified the group, but only the creator's phone could ever read it back:
+ * `GET /challenges/{id}` needs the id, and nothing listed the ids. This is that list.
+ */
+groupRoutes.get("/groups/:id/challenges", requireAuth, async (c) => {
+  const groupId = c.req.param("id");
+  const { user } = await requireRole(c, groupId, ["owner", "admin", "member"]);
+  const rows = await c.env.DB.prepare(
+    `SELECT c.*,
+            (SELECT COUNT(*) FROM challenge_participants p WHERE p.challenge_id = c.id) AS participant_count,
+            EXISTS (
+              SELECT 1 FROM challenge_participants mine
+               WHERE mine.challenge_id = c.id AND mine.user_id = ?
+            ) AS joined
+       FROM challenges c
+      WHERE c.group_id = ?
+      ORDER BY c.created_at DESC`,
+  )
+    .bind(user.id, groupId)
+    .all<any>();
+  return c.json({
+    items: rows.results.map((row: any) => ({
+      id: row.id,
+      group_id: row.group_id,
+      created_by: row.created_by,
+      title: row.title,
+      description: row.description,
+      target_type: row.target_type,
+      target_value: row.target_value,
+      starts_at: row.starts_at,
+      ends_at: row.ends_at,
+      created_at: row.created_at,
+      participant_count: row.participant_count,
+      joined: !!row.joined,
+    })),
+    next_cursor: null,
+  });
 });
 
 groupRoutes.post("/challenges/:challengeId/join", requireAuth, async (c) => {

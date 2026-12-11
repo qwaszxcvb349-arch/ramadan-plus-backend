@@ -217,6 +217,39 @@ describe("security: media", () => {
   });
 });
 
+describe("security: group avatars", () => {
+  it("serves a group avatar to that group's members, and stops serving it to a removed one", async () => {
+    const owner = await newUser("مالك");
+    const friend = await newUser("صديق");
+    const outsider = await newUser("غريب");
+    await befriend(owner, friend);
+    const group = await api("/groups", { token: owner.token, body: { name: "مجموعة الصورة" } });
+    const groupId = group.body.id as string;
+    const invite = await api(`/groups/${groupId}/invites`, { token: owner.token, body: { user_ids: [friend.id] } });
+    await api(`/groups/invites/${invite.body.created[0]}/accept`, { method: "POST", token: friend.token, body: {} });
+
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+    const form = new FormData();
+    form.append("kind", "image");
+    form.append("file", new File([png], "group.png", { type: "image/png" }));
+    const upload = await api("/media", { token: owner.token, form });
+    expect(upload.status).toBe(201);
+    const mediaId = upload.body.id as string;
+
+    const set = await api(`/groups/${groupId}`, { method: "PATCH", token: owner.token, body: { avatar_media_id: mediaId } });
+    expect(set.status).toBe(200);
+    expect(set.body.avatar_url).toContain(mediaId);
+
+    expect((await api(`/media/${mediaId}`, { token: friend.token })).status).toBe(200);
+    expect((await api(`/media/${mediaId}`, { token: outsider.token })).status).toBe(404);
+
+    // The same rule as the group's history: removal takes the picture away too.
+    const removed = await api(`/groups/${groupId}/members/${friend.id}`, { method: "DELETE", token: owner.token });
+    expect(removed.status).toBe(204);
+    expect((await api(`/media/${mediaId}`, { token: friend.token })).status).toBe(404);
+  });
+});
+
 describe("security: tokens", () => {
   it("rejects a missing or malformed access token", async () => {
     const anonymous = await api("/me");

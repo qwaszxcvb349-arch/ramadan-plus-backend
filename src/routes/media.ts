@@ -110,6 +110,19 @@ mediaRoutes.get("/media/:mediaId", requireAuth, async (c) => {
     const avatar = await c.env.DB.prepare(`SELECT 1 AS ok FROM users WHERE avatar_media_id = ? LIMIT 1`).bind(id).first();
     allowed = !!avatar;
   }
+  if (!allowed) {
+    // A group avatar belongs to the group, not to whoever uploaded it: every member has to see it,
+    // and nobody outside the group does.
+    const group = await c.env.DB.prepare(`SELECT id FROM groups WHERE avatar_media_id = ? LIMIT 1`)
+      .bind(id)
+      .first<{ id: string }>();
+    if (group) {
+      const member = await c.env.DB.prepare(`SELECT 1 AS ok FROM group_members WHERE group_id = ? AND user_id = ?`)
+        .bind(group.id, user.id)
+        .first();
+      allowed = !!member;
+    }
+  }
   if (!allowed) throw errors.notFound();
 
   const object = await getMedia(c.env, row.r2_key, row.mime_type);
