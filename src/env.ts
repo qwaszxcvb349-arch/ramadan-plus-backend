@@ -20,6 +20,8 @@ export interface Env {
   MEDIA_MAX_IMAGE_BYTES: string;
   MEDIA_MAX_VOICE_BYTES: string;
   MEDIA_MAX_STICKER_BYTES: string;
+  /** Service token for the developer agent that reads and closes self-heal incidents. Unset disables those routes. */
+  SELF_HEAL_TOKEN?: string;
 }
 
 export interface AuthUser {

@@ -24,6 +24,7 @@ export default defineWorkersConfig({
             ASSISTANT_DAILY_LIMIT: "30",
             ASSISTANT_MODEL: "test-model",
             GROQ_API_KEY: "test-groq-key",
+            SELF_HEAL_TOKEN: "test-self-heal-token",
           },
         },
       },

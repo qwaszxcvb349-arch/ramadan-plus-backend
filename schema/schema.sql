@@ -550,3 +550,45 @@ CREATE TABLE IF NOT EXISTS grounding_vectors (
   vec   TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_grounding_vectors_kind ON grounding_vectors(kind);
+
+-- Self-heal incidents: the app's own crash reports, and the record of what was done about them.
+--
+-- A row here is one bug, not one crash: the app fingerprints a failure (exception + top frame +
+-- message with the varying parts stripped) and reports the fingerprint, so a crash loop is one row
+-- with a count. No screen content, no message body and no token reaches this table - the app sends
+-- only the exception's own words, normalised, and the device model.
+--
+-- Status is the loop: open -> escalated (the app has no safe repair) -> fixing (a developer agent
+-- opened a pull request) -> fixed | wontfix. A report that arrives after 'fixed' reopens the row,
+-- because a crash that comes back after a fix is not fixed.
+CREATE TABLE IF NOT EXISTS self_heal_incidents (
+  fingerprint       TEXT PRIMARY KEY,
+  exception_type    TEXT NOT NULL,
+  message           TEXT NOT NULL DEFAULT '',
+  top_frame         TEXT NOT NULL DEFAULT '',
+  app_version       TEXT NOT NULL DEFAULT '',
+  device            TEXT NOT NULL DEFAULT '',
+  status            TEXT NOT NULL DEFAULT 'open'
+                    CHECK (status IN ('open','escalated','fixing','fixed','wontfix')),
+  playbook_id       TEXT,
+  note              TEXT NOT NULL DEFAULT '',
+  report_count      INTEGER NOT NULL DEFAULT 1,
+  first_seen        TEXT NOT NULL,
+  last_seen         TEXT NOT NULL,
+  first_reported_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+  triage_run_at     TEXT,
+  pull_request_url  TEXT,
+  updated_at        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_self_heal_status ON self_heal_incidents(status, last_seen DESC);
+
+-- What the loop did, in order. Written by the service and by the developer agent, never by the app.
+CREATE TABLE IF NOT EXISTS self_heal_events (
+  id          TEXT PRIMARY KEY,
+  fingerprint TEXT NOT NULL REFERENCES self_heal_incidents(fingerprint) ON DELETE CASCADE,
+  at          TEXT NOT NULL,
+  actor       TEXT NOT NULL,
+  kind        TEXT NOT NULL,
+  detail      TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_self_heal_events ON self_heal_events(fingerprint, at);

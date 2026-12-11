@@ -586,3 +586,72 @@ Client → server:
 - No offline send queue on the server: if the POST fails, the app retries with the same `client_id`.
 - No phone-number sharing, no contact-book upload, no location on the server.
 - No feature that the app shows must exist without a matching endpoint here.
+
+---
+
+## 14. Self-heal (app crash intake)
+
+The app repairs the failures it can verify on its own (`:core:selfheal` in the app repo) and
+escalates the rest. This section is the server side of that loop: where an escalated incident goes,
+and how a developer agent picks it up and closes it.
+
+An incident is one bug, not one crash. The app fingerprints a failure (exception class + top frame
+inside the app + the message with numbers, ids and quoted values stripped) and reports the
+fingerprint, so a crash loop is one row with a `report_count`. A report carries the exception's own
+words, the frame, the app version and the device model. It never carries screen content, a message
+body, a token, a location, or who reported it.
+
+### `POST /self-heal/incidents` (session required)
+
+Body:
+
+```json
+{
+  "fingerprint": "0123456789abcdef",
+  "exception_type": "java.lang.IllegalArgumentException",
+  "message": "no channel found for pkg com.ramadanplus, channelid=adhan",
+  "top_frame": "com.ramadanplus.prayer.AdhanNotifier.show",
+  "app_version": "0.1.0-scaffold",
+  "device": "OPPO CPH / API 34",
+  "occurred_at": "2026-12-11T10:00:00.000Z",
+  "count": 1,
+  "status": "escalated",
+  "playbook_id": null,
+  "note": "no playbook matches"
+}
+```
+
+`fingerprint` is 16 lowercase hex characters; anything else is `400 validation_failed`. `message`
+and `top_frame` are stored truncated to 300 characters rather than rejected, so a long message
+never costs a report. `status` accepts `open` or `escalated` here; `fixing`, `fixed` and `wontfix`
+belong to the service endpoints.
+
+The response is the incident as stored. Idempotent per fingerprint: a second report increments
+`report_count` and moves `last_seen`. A report arriving after `fixed` reopens the incident as
+`open`, because a crash that comes back is not fixed. `fixing` and `wontfix` are left alone.
+
+Rate limit: 10 reports a minute per account.
+
+### `GET /self-heal/incidents?status=escalated&limit=20` (service token)
+
+Returns `{ "items": [...] }`, newest `last_seen` first, `limit` 1-50. `status` accepts any status
+or `all`.
+
+### `POST /self-heal/incidents/{fingerprint}/result` (service token)
+
+Body: `{ "status": "fixing" | "fixed" | "wontfix", "pull_request_url": "https://github.com/...", "note": "..." }`.
+`pull_request_url` must be a github.com URL. Each call writes a row to `self_heal_events`. An
+unknown fingerprint is `404`.
+
+### The service token
+
+`SELF_HEAL_TOKEN` is a Worker secret, sent as `Authorization: Bearer <token>`. A user session is
+**not** accepted on those two endpoints, and an unset `SELF_HEAL_TOKEN` makes them answer
+`503 self_heal_disabled` rather than letting anyone through.
+
+### What the loop may do
+
+The developer agent may open a pull request, run the tests, and report `fixing` / `fixed` /
+`wontfix` here. It may never merge, deploy, or touch a release. The loop ends at a pull request a
+person or the build agent reviews.
+
