@@ -108,12 +108,17 @@ What happens to other people's data, decided here rather than by the database:
 - **Their messages** become tombstones. The row keeps its `seq` and `created_at` so the thread keeps
   its shape, and loses its words, its media and its sender. A friend reading the conversation sees
   «this message was deleted» where the words were, and their own messages untouched. Message items
-  carry `sender.deleted: true` for those, and the app should render "account deleted" rather than a
-  blank name.
+  carry `sender.deleted: true` for those, with `sender.user_id`, `sender.display_name` and
+  `sender.avatar_url` all **null**.
+
+  That null is deliberate and it is the opposite of the rule for deeds and scripture: content comes
+  from the source or does not appear, but a label for a UI state belongs to the client. The app draws
+  «حساب محذوف» itself, because that sentence describes the screen and not the person, and it should
+  be changeable without a server deploy. The server never substitutes a placeholder name.
 - **A group they owned** is handed to the earliest-joined admin, else the earliest-joined member,
   and a `system` message in the group says so. A group where they were the only member is deleted.
 - **A gift they sent** stays with whoever received it; only the sender side is tombstoned
-  (`sender_deleted: true`).
+  (`sender_deleted: true`, `from: null`, and the app draws its own label for the sender).
 - Everything else that hangs off them - devices, sessions, memberships, friends, points, Fajr
   records, notifications - is deleted with them.
 

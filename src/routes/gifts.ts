@@ -69,8 +69,9 @@ giftRoutes.get("/gifts/received", requireAuth, async (c) => {
     items.push({
       id: row.id,
       gift: GIFT_BY_ID.get(row.gift_id) ?? null,
-      from: row.from_user_id ? await publicUser(c, c.env, row.from_user_id) : null,
-      // A gift someone received is theirs: the sender may be gone, the gift is not.
+      // A gift someone received is theirs: the sender may be gone, the gift is not. When they are
+      // gone, `from` is null and the app draws its own label - never a placeholder name.
+      from: row.sender_deleted === 1 || row.from_user_id === null ? null : await publicUser(c, c.env, row.from_user_id),
       sender_deleted: row.sender_deleted === 1 || row.from_user_id === null,
       message: row.message,
       created_at: row.created_at,

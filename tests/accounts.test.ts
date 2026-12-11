@@ -56,7 +56,12 @@ describe("deleting an account", () => {
     expect(items.some((m: any) => m.body === "وعليكم السلام")).toBe(true);
     const tombstone = items.find((m: any) => m.body === null || m.body === undefined || m.body === "");
     expect(tombstone).toBeTruthy();
-    expect(tombstone.deleted_at ?? tombstone.sender_deleted ?? true).toBeTruthy();
+    // A deleted sender is a UI state, not a person: no id, no name, no placeholder string. The app
+    // draws its own Arabic label, so anything here would be dead weight or a lie.
+    expect(tombstone.sender.deleted).toBe(true);
+    expect(tombstone.sender.user_id).toBeNull();
+    expect(tombstone.sender.display_name).toBeNull();
+    expect(tombstone.sender.avatar_url).toBeNull();
   });
 
   it("is idempotent: a second call with the dead token is a clear 401, not a 500", async () => {
@@ -118,7 +123,8 @@ describe("deleting an account", () => {
     expect(received.status).toBe(200);
     const items = received.body.items ?? received.body.gifts ?? [];
     expect(items.length).toBe(1);
-    expect(items[0].sender_deleted === true || items[0].from_user_id === null).toBe(true);
+    expect(items[0].sender_deleted).toBe(true);
+    expect(items[0].from).toBeNull();
   });
 
   it("leaves no row of the person behind in any table that hangs off them", async () => {

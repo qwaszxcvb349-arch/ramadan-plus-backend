@@ -23,11 +23,13 @@ async function serializeMessage(c: Context<App>, env: Env, row: any) {
     id: row.id,
     conversation_id: row.conversation_id,
     seq: row.seq,
+    // A deleted sender is a UI state, not a person: the id and the name are null and the app
+    // draws its own Arabic label. Sending a placeholder name here would be a name for someone
+    // who no longer exists, and the app would ignore it anyway.
     sender: {
-      user_id: row.sender_id,
-      display_name: row.display_name ?? null,
-      avatar_url: mediaUrl(c, row.avatar_media_id),
-      // The app renders this as "account deleted" rather than a blank name.
+      user_id: row.sender_deleted === 1 || row.sender_id === null ? null : row.sender_id,
+      display_name: row.sender_deleted === 1 || row.sender_id === null ? null : (row.display_name ?? null),
+      avatar_url: row.sender_deleted === 1 || row.sender_id === null ? null : mediaUrl(c, row.avatar_media_id),
       deleted: row.sender_deleted === 1 || row.sender_id === null,
     },
     type: row.type,
