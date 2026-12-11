@@ -14,6 +14,7 @@ import groupRoutes from "./routes/groups";
 import worshipRoutes from "./routes/worship";
 import notificationRoutes from "./routes/notifications";
 import assistantRoutes from "./routes/assistant";
+import referenceRoutes from "./routes/references";
 import { getPointsSummary } from "./domain/points";
 
 export { Inbox } from "./durable/inbox";
@@ -50,6 +51,7 @@ app.route("/v1", groupRoutes);
 app.route("/v1", worshipRoutes);
 app.route("/v1", notificationRoutes);
 app.route("/v1", assistantRoutes);
+app.route("/v1", referenceRoutes);
 
 app.get("/v1/sync", requireAuth, async (c) => {
   const { user } = auth(c);

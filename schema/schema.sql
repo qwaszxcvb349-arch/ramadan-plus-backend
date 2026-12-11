@@ -484,3 +484,47 @@ CREATE TABLE IF NOT EXISTS assistant_cache (
   created_at   TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_assistant_cache_created ON assistant_cache(created_at DESC);
+
+-- ---------------------------------------------------------------------------
+-- Grounding corpus (see schema/migrations/0003_grounding.sql and docs/ASSISTANT_GROUNDING_DESIGN.md)
+-- The Quran text and the graded hadith the assistant may cite. Written by
+-- scripts/ingest-corpus.mjs from corpus/, never by the model.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS grounding_quran (
+  id          TEXT PRIMARY KEY,
+  surah       INTEGER NOT NULL,
+  ayah        INTEGER NOT NULL,
+  surah_name  TEXT NOT NULL,
+  text        TEXT NOT NULL,
+  search_text TEXT NOT NULL,
+  source      TEXT NOT NULL,
+  source_url  TEXT NOT NULL,
+  notice      TEXT NOT NULL,
+  UNIQUE (surah, ayah)
+);
+
+CREATE TABLE IF NOT EXISTS grounding_hadith (
+  id             TEXT PRIMARY KEY,
+  hadeeth_enc_id TEXT NOT NULL,
+  collection     TEXT NOT NULL,
+  number         TEXT NOT NULL,
+  grade          TEXT NOT NULL,
+  attribution    TEXT NOT NULL DEFAULT '',
+  text           TEXT NOT NULL,
+  explanation    TEXT,
+  search_text    TEXT NOT NULL,
+  reference      TEXT NOT NULL DEFAULT '',
+  source         TEXT NOT NULL,
+  source_url     TEXT NOT NULL,
+  notice         TEXT NOT NULL,
+  UNIQUE (collection, number)
+);
+
+CREATE INDEX IF NOT EXISTS ix_grounding_hadith_collection ON grounding_hadith(collection, number);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS grounding_search USING fts5(
+  doc  UNINDEXED,
+  kind UNINDEXED,
+  body,
+  tokenize = 'unicode61 remove_diacritics 2'
+);
