@@ -268,3 +268,43 @@ describe("security: tokens", () => {
     expect(afterRevoke.status).toBe(401);
   });
 });
+
+describe("a database over its budget is a 503, not a server error", () => {
+  it("recognises D1's overload message", async () => {
+    const { isD1Overload } = await import("../src/lib/d1");
+    expect(isD1Overload(new Error("D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window."))).toBe(true);
+    expect(isD1Overload(new Error("some other failure"))).toBe(false);
+  });
+
+  it("retries once and then answers with the first failure", async () => {
+    const { retryOnOverload } = await import("../src/lib/d1");
+    const overload = () => new Error("D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.");
+    let calls = 0;
+    const recovered = await retryOnOverload(async () => {
+      calls += 1;
+      if (calls === 1) throw overload();
+      return "ok";
+    });
+    expect(recovered).toBe("ok");
+    expect(calls).toBe(2);
+
+    let failing = 0;
+    await expect(
+      retryOnOverload(async () => {
+        failing += 1;
+        throw overload();
+      }),
+    ).rejects.toThrow(/overloaded/);
+    expect(failing).toBe(2);
+
+    // Anything that is not the overload guard is not retried: a real bug must not be repeated.
+    let other = 0;
+    await expect(
+      retryOnOverload(async () => {
+        other += 1;
+        throw new Error("no such table");
+      }),
+    ).rejects.toThrow(/no such table/);
+    expect(other).toBe(1);
+  });
+});

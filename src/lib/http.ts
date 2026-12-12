@@ -63,6 +63,23 @@ export function errorResponse(c: Context, err: unknown) {
     console.error("account_gone_mid_request", message);
     return c.json({ error: { code: "unauthorized", message: "Account unavailable." } }, 401);
   }
+  // The database refusing a query because it is momentarily over its ten-second budget is not a
+  // server bug: it is a 503 with a time to come back, so a client backs off instead of showing an
+  // error. Proven at 800 simultaneous connections, where every failure carried this message.
+  if (/D1 DB is overloaded|too many resources consumed|database is overloaded/i.test(message)) {
+    console.error("d1_overloaded", message);
+    return c.json(
+      {
+        error: {
+          code: "database_busy",
+          message: "السيرفر مشغول دلوقتي. جرّب تاني بعد لحظة.",
+          retry_after_seconds: 2,
+          retryable: true,
+        },
+      },
+      503,
+    );
+  }
   const exhausted = storageExhausted(message);
   if (exhausted) {
     console.error("d1_limit", message);

@@ -3,6 +3,7 @@ import type { Env } from "../env";
 import { ApiError, errors, nowIso } from "./http";
 import { newCode, newId, randomToken } from "./ids";
 import { sha256Hex, signJwt, verifyJwt } from "./crypto";
+import { retryOnOverload } from "./d1";
 
 export interface UserRow {
   id: string;
@@ -27,7 +28,9 @@ export interface UserRow {
 }
 
 export async function getUserById(env: Env, id: string): Promise<UserRow | null> {
-  return env.DB.prepare(`SELECT * FROM users WHERE id = ?`).bind(id).first<UserRow>();
+  // Every authenticated request starts here, so this is the query a burst hits first. A rejection
+  // from D1's overload guard means it never ran, and one jittered retry is worth making.
+  return retryOnOverload(() => env.DB.prepare(`SELECT * FROM users WHERE id = ?`).bind(id).first<UserRow>());
 }
 
 export async function createUser(
@@ -247,17 +250,23 @@ export async function publicUser(
 }
 
 export async function serializeMe(c: Context, env: Env, user: UserRow) {
-  const settings = await env.DB.prepare(`SELECT * FROM user_settings WHERE user_id = ?`).bind(user.id).first<any>();
-  const points = await env.DB.prepare(`SELECT balance FROM point_accounts WHERE user_id = ?`).bind(user.id).first<{ balance: number }>();
-  const counters = await env.DB.prepare(
-    `SELECT (SELECT COUNT(*) FROM friends WHERE user_id = ?1 OR friend_id = ?1) AS friends,
-            (SELECT COUNT(*) FROM fajr_records WHERE user_id = ?1) AS fajr_days,
-            (SELECT COUNT(*) FROM user_badges WHERE user_id = ?1) AS badges_count,
-            (SELECT COUNT(*) FROM quran_bookmarks WHERE user_id = ?1) AS bookmarks`,
-  )
-    .bind(user.id)
-    .first<any>();
-  const balance = points?.balance ?? 0;
+  const settings = await retryOnOverload(() =>
+    env.DB.prepare(`SELECT * FROM user_settings WHERE user_id = ?`).bind(user.id).first<any>(),
+  );
+  // One statement instead of two: the balance rides along with the counters, because at 800
+  // simultaneous connections each extra query is another chance to be refused.
+  const counters = await retryOnOverload(() =>
+    env.DB.prepare(
+      `SELECT (SELECT balance FROM point_accounts WHERE user_id = ?1) AS balance,
+              (SELECT COUNT(*) FROM friends WHERE user_id = ?1 OR friend_id = ?1) AS friends,
+              (SELECT COUNT(*) FROM fajr_records WHERE user_id = ?1) AS fajr_days,
+              (SELECT COUNT(*) FROM user_badges WHERE user_id = ?1) AS badges_count,
+              (SELECT COUNT(*) FROM quran_bookmarks WHERE user_id = ?1) AS bookmarks`,
+    )
+      .bind(user.id)
+      .first<any>(),
+  );
+  const balance = counters?.balance ?? 0;
   return {
     id: user.id,
     display_name: user.display_name,
