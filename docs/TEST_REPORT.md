@@ -2,7 +2,7 @@
 
 Command: `npm test` (vitest with `@cloudflare/vitest-pool-workers`).
 Runtime: the real Workers runtime (workerd) with a real D1 database. Not mocks, not Node.
-Result at the time of writing: **184 passed, 0 failed** (19 files).
+Result at the time of writing: **185 passed, 0 failed** (19 files).
 
 | file | covers |
 |---|---|
@@ -195,3 +195,15 @@ Note: storage isolation is off in `vitest.config.ts` because a Durable Object so
   coerced row flagged in `ack`, with both client ids echoed.
 - The build agent's own three client-shaped batches landed and were acked from its side.
 - Every probe row from these checks was deleted; the table holds nothing that is not a real report.
+
+### Retention, 2026-12-12 (version ab42dbe5, commit 8abc07b)
+
+- The daily handler now also prunes `client_errors`: rows older than 30 days go, except that the
+  newest row of any `kind`+`message` survives however old it is, so a failure that has been recurring
+  for two months keeps its last evidence. It logs `client_errors_purged` next to `statuses_purged`,
+  so the number is visible rather than assumed.
+- Test: four rows, one recurring failure with an old and a recent row, one quiet failure with only an
+  old row, one fresh row. The purge deletes exactly the old recurring row and returns 1; the three
+  others remain.
+- Not yet observed live: the scheduled run itself fires at 03:00 UTC, and the table is empty, so the
+  first real figure will come from the log after the first night that has rows older than 30 days.
