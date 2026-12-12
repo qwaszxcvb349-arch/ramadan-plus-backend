@@ -66,18 +66,26 @@ export async function deleteAccount(env: Env, userId: string): Promise<DeletionS
       ),
     );
     // The members learn it in the app rather than by the group going quiet.
+    // The notice's seq comes from the messages that are actually there, not from
+    // `conversations.last_seq`: only this file ever wrote that column, so for any conversation
+    // with messages in it the stored value is stale, and `last_seq + 1` collided with a real
+    // message and failed the whole delete. `MAX(seq) + 1` is the same rule the send path uses.
     statements.push(
       env.DB.prepare(
         `INSERT INTO messages (id, conversation_id, seq, sender_id, sender_deleted, type, body, metadata, client_id, created_at)
-         SELECT ?, c.id, c.last_seq + 1, NULL, 1, 'system', ?, '{}', ?, ?
+         SELECT ?, c.id,
+                COALESCE((SELECT MAX(m.seq) FROM messages m WHERE m.conversation_id = c.id), 0) + 1,
+                NULL, 1, 'system', ?, '{}', ?, ?
          FROM conversations c WHERE c.group_id = ?`,
       ).bind(newId(), SYSTEM_NOTICE, newId(), now, group.id),
     );
     statements.push(
-      env.DB.prepare(`UPDATE conversations SET last_seq = last_seq + 1, last_message_at = ? WHERE group_id = ?`).bind(
-        now,
-        group.id,
-      ),
+      env.DB.prepare(
+        `UPDATE conversations
+            SET last_seq = (SELECT COALESCE(MAX(m.seq), 0) FROM messages m WHERE m.conversation_id = conversations.id),
+                last_message_at = ?
+          WHERE group_id = ?`,
+      ).bind(now, group.id),
     );
     groupsTransferred += 1;
   }

@@ -95,6 +95,36 @@ describe("deleting an account", () => {
     expect(notice.type).toBe("system");
   });
 
+  it("hands a group over even when its conversation already has messages", async () => {
+    // The handover notice takes its seq from the messages that are there. It used to take
+    // `conversations.last_seq + 1`, and nothing but this code path ever wrote that column, so for
+    // any conversation with messages the notice collided and the whole delete answered 500. The
+    // account could not be deleted at all, which is the one failure a person cannot work around.
+    const owner = await newUser("صاحب");
+    const member = await newUser("عضو");
+    await befriend(owner, member);
+    const created = await api("/groups", { token: owner.token, body: { name: "جروب فيه رسائل" } });
+    const groupId = created.body.id ?? created.body.group?.id;
+    const invite = await api(`/groups/${groupId}/invites`, { token: owner.token, body: { user_ids: [member.id] } });
+    await api(`/groups/invites/${invite.body.created[0]}/accept`, { method: "POST", token: member.token, body: {} });
+    const conversation = await api("/conversations/group", { token: owner.token, body: { group_id: groupId } });
+    const conversationId = conversation.body.id;
+    const sent = await api(`/conversations/${conversationId}/messages`, {
+      token: owner.token,
+      body: { client_id: `notice-${groupId}`, type: "text", body: "رمضان كريم" },
+    });
+
+    const deleted = await api("/accounts/me", { token: owner.token, method: "DELETE" });
+    expect(deleted.status).toBe(204);
+
+    const messages = await api(`/conversations/${conversationId}/messages`, { token: member.token });
+    const notice = (messages.body.items ?? []).find((m: any) => m.body === SYSTEM_NOTICE);
+    expect(notice).toBeTruthy();
+    expect(notice.seq).toBe((sent.body.seq ?? sent.body.message?.seq) + 1);
+    const seqs = (messages.body.items ?? []).map((m: any) => m.seq);
+    expect(new Set(seqs).size).toBe(seqs.length);
+  });
+
   it("deletes a group whose owner was the only member", async () => {
     const owner = await newUser();
     const created = await api("/groups", { token: owner.token, body: { name: "جروب لوحدي" } });
