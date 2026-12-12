@@ -69,6 +69,28 @@ describe("the app's own envelope", () => {
     expect(count?.n).toBe(1);
   });
 
+  it("stores a row with no kind as other, and says so in the answer", async () => {
+    const res = await api("/errors", {
+      body: {
+        client: "c",
+        install: "install-nokind",
+        device: "d",
+        events: [
+          { id: "row-nokind", at: 1765572000000, message: "no kind here" },
+          { id: "row-withkind", at: 1765572000000, kind: "crash", message: "has a kind" },
+        ],
+      },
+    });
+    expect(res.status).toBe(202);
+    // Accepted still means stored; coerced is how many of them were not well formed.
+    expect(res.body.accepted).toBe(2);
+    expect(res.body.coerced).toBe(1);
+    expect(res.body.ack[0]).toMatchObject({ id: "row-nokind", coerced: true });
+    expect(res.body.ack[1].coerced).toBeUndefined();
+    const row = await db().prepare(`SELECT kind FROM client_errors WHERE client_id = 'row-nokind'`).first<any>();
+    expect(row.kind).toBe("other");
+  });
+
   it("answers 400 for an envelope whose events carry nothing, so the phone keeps them", async () => {
     const res = await api("/errors", { body: { client: "c", install: "i", device: "d", events: [{ at: 1 }, {}] } });
     expect(res.status).toBe(400);

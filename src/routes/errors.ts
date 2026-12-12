@@ -67,6 +67,8 @@ interface PreparedRow {
   count: number;
   /** `kind|message`, the app's own row identity. */
   signature: string | null;
+  /** True when the row arrived with no usable kind and was stored as `other` rather than refused. */
+  coerced: boolean;
   install_id: string | null;
   client_name: string | null;
 }
@@ -113,7 +115,10 @@ function signatureOf(kind: string, message: string | null): string | null {
 function fromEvent(event: unknown, envelope: { install: string | null; client: string | null; device: string | null }): PreparedRow | null {
   if (!event || typeof event !== "object" || Array.isArray(event)) return null;
   const row = event as Record<string, unknown>;
-  const kind = verbatim(pick(row, ["kind", "type"]), 40) ?? "other";
+  const rawKind = verbatim(pick(row, ["kind", "type"]), 40);
+  // A malformed client must not lose its data, so a missing kind is stored as `other` - and counted
+  // as coerced in the answer, so `accepted` keeps meaning what it says.
+  const kind = rawKind ?? "other";
   const message = verbatim(pick(row, ["message", "title", "error"]), MESSAGE_LIMIT);
   const detail = verbatim(pick(row, ["detail", "stack", "trace", "stacktrace", "context"]), DETAIL_LIMIT);
   if (!message && !detail) return null;
@@ -135,6 +140,7 @@ function fromEvent(event: unknown, envelope: { install: string | null; client: s
     at,
     count,
     signature: signatureOf(kind, message),
+    coerced: rawKind === null,
     install_id: envelope.install,
     client_name: envelope.client,
   };
@@ -146,6 +152,7 @@ function fromLooseRow(raw: unknown): PreparedRow | null {
   const row = raw as Record<string, unknown>;
   const kindText = (clip(pick(row, ["kind", "type", "category"]), SHORT_LIMIT) ?? "other").toLowerCase();
   const kind = KINDS.has(kindText) ? kindText : "other";
+  const coerced = !KINDS.has(kindText);
   const message = clip(pick(row, ["message", "title", "error", "exception"]), MESSAGE_LIMIT) ?? clip(pick(row, ["detail", "stack", "trace", "stacktrace"]), MESSAGE_LIMIT);
   const detail = clip(pick(row, ["detail", "stack", "trace", "stacktrace", "context"]), DETAIL_LIMIT);
   if (!message && !detail) return null;
@@ -164,6 +171,7 @@ function fromLooseRow(raw: unknown): PreparedRow | null {
     at: typeof atValue === "number" || typeof atValue === "string" ? atValue : null,
     count: 1,
     signature: signatureOf(kind, message),
+    coerced,
     install_id: clip(pick(row, ["install", "install_id", "installId"]), 64),
     client_name: clip(pick(row, ["client"]), SHORT_LIMIT),
   };
@@ -240,7 +248,7 @@ errorRoutes.post("/errors", async (c) => {
   await enforceRateLimit(c.env, "client-errors", ipHash ?? userId ?? "unknown", 30, 3600);
 
   if (rows.length === 0) {
-    return c.json({ accepted: 0, duplicates: 0, dropped: overLimit, ids: [] as string[], ack: [] as unknown[] }, 202);
+    return c.json({ accepted: 0, duplicates: 0, coerced: 0, dropped: overLimit, ids: [] as string[], ack: [] as unknown[] }, 202);
   }
 
   const now = nowIso();
@@ -252,7 +260,7 @@ errorRoutes.post("/errors", async (c) => {
   if (room <= 0) {
     // Deliberately not an error: the phone must keep its queue and try later, not lose it.
     return c.json(
-      { accepted: 0, duplicates: 0, dropped: rows.length + overLimit, ids: [] as string[], ack: [] as unknown[], reason: "daily_cap" },
+      { accepted: 0, duplicates: 0, coerced: 0, dropped: rows.length + overLimit, ids: [] as string[], ack: [] as unknown[], reason: "daily_cap" },
       202,
     );
   }
@@ -307,11 +315,19 @@ errorRoutes.post("/errors", async (c) => {
   // Everything the server now holds, in the client's own terms. The app drops exactly these and
   // keeps the rest: a row that did not land (over the limit, past the daily cap) is not in here.
   // The id the client sent, when it sent one; otherwise the app's own kind|message key.
-  const ack = taken.map((row) => ({ id: row.client_id ?? row.signature, signature: row.signature, at: row.at }));
+  const ack = taken.map((row) => ({
+    id: row.client_id ?? row.signature,
+    signature: row.signature,
+    at: row.at,
+    ...(row.coerced ? { coerced: true } : {}),
+  }));
   return c.json(
     {
       accepted,
       duplicates,
+      // Rows stored with a kind this route had to substitute. Accepted is still the count stored;
+      // this is how many of them were not well formed.
+      coerced: taken.filter((row) => row.coerced).length,
       dropped: overLimit + (rows.length - taken.length),
       ids: ack.map((item) => item.id).filter((value): value is string => !!value),
       ack,
