@@ -55,7 +55,7 @@ export function requireGoogleConfigured(c: any) {
  * one worth naming: the token is genuine, it just belongs to another app, and that is a
  * configuration mistake someone has to see rather than a "Google sign-in is broken" shrug.
  */
-function googleIdentityOrThrow(result: Awaited<ReturnType<typeof verifyGoogleIdToken>>) {
+export function googleIdentityOrThrow(result: Awaited<ReturnType<typeof verifyGoogleIdToken>>) {
   if (result.ok) return result.identity;
   switch (result.reason) {
     case "audience_mismatch":

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { api, freshIp } from "./helpers";
 import { verifyGoogleIdToken } from "../src/lib/crypto";
-import { requireGoogleConfigured } from "../src/routes/auth";
+import { googleIdentityOrThrow, requireGoogleConfigured } from "../src/routes/auth";
 
 function base64url(input: Uint8Array | ArrayBuffer): string {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
@@ -141,6 +141,45 @@ describe("Google Sign-In verification", () => {
       const result = await verifyGoogleIdToken(token, "test-client-id.apps.googleusercontent.com", url);
       expect(result).toEqual({ ok: false, reason: "audience_mismatch" });
     });
+  });
+});
+
+describe("Google refusals on the wire", () => {
+  it("answers an audience mismatch with its own code, not a generic refusal", () => {
+    // The verifier reports why; this is the step that turns the reason into the answer the app
+    // shows. A mismatch means the app and the server disagree about the OAuth client id, which is
+    // a configuration mistake and reads like one.
+    let thrown: any = null;
+    try {
+      googleIdentityOrThrow({ ok: false, reason: "audience_mismatch" });
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown?.code).toBe("google_audience_mismatch");
+    expect(thrown?.status).toBe(401);
+    expect(thrown?.message).toMatch(/different app/i);
+  });
+
+  it("keeps a forged or malformed token generic", () => {
+    for (const reason of ["bad_signature", "malformed_token", "unknown_signing_key"] as const) {
+      let thrown: any = null;
+      try {
+        googleIdentityOrThrow({ ok: false, reason });
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown?.code).toBe("google_token_invalid");
+      expect(thrown?.status).toBe(401);
+    }
+  });
+
+  it("passes a verified identity through untouched", () => {
+    const identity = googleIdentityOrThrow({
+      ok: true,
+      identity: { sub: "google-user-1", email: "a@example.com", emailVerified: true },
+    });
+    expect(identity.sub).toBe("google-user-1");
+    expect(identity.emailVerified).toBe(true);
   });
 });
 
