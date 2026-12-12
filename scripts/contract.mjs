@@ -218,11 +218,20 @@ async function run() {
   });
   must("a whitespace-only message is refused", blank.error?.code === "validation_failed", blank);
 
-  const google = await call("Google sign-in reports the missing configuration", "POST", "/auth/google", {
+  // Google sign-in has two honest states: not configured yet (503, named as such) or configured
+  // and refusing a token that is not Google's (401, with a reason). What it must never do is accept
+  // a junk token or answer with a bare "rejected" that hides which check failed.
+  const google = await call("Google sign-in refuses a token that is not Google's", "POST", "/auth/google", {
     body: { id_token: "x".repeat(40), device_id: `dev-g-${tag}` },
-    expect: [503],
+    expect: [401, 503],
   });
-  must("Google sign-in reports the missing configuration", google.error?.code === "google_sign_in_unavailable", google);
+  const googleCode = google.error?.code;
+  must(
+    "Google sign-in says why it refused",
+    googleCode === "google_sign_in_unavailable" || googleCode === "google_token_invalid",
+    google,
+  );
+  console.log(`     google sign-in: ${googleCode}`);
 
   // The references endpoint: public, no model, and every row carries the credit its licence
   // requires. This is the piece the app renders under an answer.
