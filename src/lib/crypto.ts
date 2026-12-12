@@ -109,13 +109,34 @@ export interface GoogleIdentity {
   picture?: string;
 }
 
+/**
+ * Why a Google ID token was refused. The distinction exists for the caller, not for the log: an
+ * audience mismatch means the token is genuine and belongs to another app (the app was pointed at
+ * the wrong client id, or someone pasted a token from a different project), while a bad signature
+ * means the token itself is not Google's. Answering both with one generic refusal is how a
+ * configuration mistake gets debugged as "Google sign-in is broken".
+ */
+export type GoogleTokenFailure =
+  | "malformed_token"
+  | "unknown_signing_key"
+  | "bad_signature"
+  | "expired"
+  | "not_yet_valid"
+  | "audience_mismatch"
+  | "wrong_issuer"
+  | "no_subject";
+
+export type GoogleVerification =
+  | { ok: true; identity: GoogleIdentity }
+  | { ok: false; reason: GoogleTokenFailure };
+
 export async function verifyGoogleIdToken(
   idToken: string,
   audience: string,
   jwksUrl = "https://www.googleapis.com/oauth2/v3/certs",
-): Promise<GoogleIdentity | null> {
+): Promise<GoogleVerification> {
   const parts = idToken.split(".");
-  if (parts.length !== 3) return null;
+  if (parts.length !== 3) return { ok: false, reason: "malformed_token" };
   const [headerB64, bodyB64, sigB64] = parts as [string, string, string];
   let header: { alg?: string; kid?: string };
   let claims: Record<string, any>;
@@ -123,13 +144,13 @@ export async function verifyGoogleIdToken(
     header = JSON.parse(new TextDecoder().decode(fromBase64url(headerB64)));
     claims = JSON.parse(new TextDecoder().decode(fromBase64url(bodyB64)));
   } catch {
-    return null;
+    return { ok: false, reason: "malformed_token" };
   }
-  if (header.alg !== "RS256" || !header.kid) return null;
+  if (header.alg !== "RS256" || !header.kid) return { ok: false, reason: "malformed_token" };
 
   const keys = await loadJwks(jwksUrl);
   const jwk = keys.find((k) => k.kid === header.kid);
-  if (!jwk) return null;
+  if (!jwk) return { ok: false, reason: "unknown_signing_key" };
 
   const key = await crypto.subtle.importKey(
     "jwk",
@@ -144,20 +165,27 @@ export async function verifyGoogleIdToken(
     fromBase64url(sigB64),
     enc.encode(`${headerB64}.${bodyB64}`),
   );
-  if (!valid) return null;
+  if (!valid) return { ok: false, reason: "bad_signature" };
 
   const now = Math.floor(Date.now() / 1000);
-  if (typeof claims.exp !== "number" || claims.exp < now - 30) return null;
-  if (typeof claims.iat !== "number" || claims.iat > now + 300) return null;
-  if (claims.aud !== audience) return null;
-  if (claims.iss !== "accounts.google.com" && claims.iss !== "https://accounts.google.com") return null;
-  if (typeof claims.sub !== "string" || claims.sub.length < 5) return null;
+  if (typeof claims.exp !== "number" || claims.exp < now - 30) return { ok: false, reason: "expired" };
+  if (typeof claims.iat !== "number" || claims.iat > now + 300) return { ok: false, reason: "not_yet_valid" };
+  // The audience is the client id this server was configured with. A token minted for any other
+  // app is refused here, before anything is read out of it.
+  if (claims.aud !== audience) return { ok: false, reason: "audience_mismatch" };
+  if (claims.iss !== "accounts.google.com" && claims.iss !== "https://accounts.google.com") {
+    return { ok: false, reason: "wrong_issuer" };
+  }
+  if (typeof claims.sub !== "string" || claims.sub.length < 5) return { ok: false, reason: "no_subject" };
 
   return {
-    sub: claims.sub,
-    email: typeof claims.email === "string" ? claims.email : undefined,
-    emailVerified: claims.email_verified === true || claims.email_verified === "true",
-    name: typeof claims.name === "string" ? claims.name : undefined,
-    picture: typeof claims.picture === "string" ? claims.picture : undefined,
+    ok: true,
+    identity: {
+      sub: claims.sub,
+      email: typeof claims.email === "string" ? claims.email : undefined,
+      emailVerified: claims.email_verified === true || claims.email_verified === "true",
+      name: typeof claims.name === "string" ? claims.name : undefined,
+      picture: typeof claims.picture === "string" ? claims.picture : undefined,
+    },
   };
 }

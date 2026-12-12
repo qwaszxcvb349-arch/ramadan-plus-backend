@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import type { App } from "../types";
-import { errors, nowIso, parseJson } from "../lib/http";
+import { ApiError, errors, nowIso, parseJson } from "../lib/http";
 import { newId, randomToken } from "../lib/ids";
 import { hashPassword, sha256Hex, verifyGoogleIdToken, verifyPassword } from "../lib/crypto";
 import {
@@ -50,16 +50,48 @@ export function requireGoogleConfigured(c: any) {
   return id;
 }
 
+/**
+ * Turns a refused Google token into the answer the app should show. An audience mismatch is the
+ * one worth naming: the token is genuine, it just belongs to another app, and that is a
+ * configuration mistake someone has to see rather than a "Google sign-in is broken" shrug.
+ */
+function googleIdentityOrThrow(result: Awaited<ReturnType<typeof verifyGoogleIdToken>>) {
+  if (result.ok) return result.identity;
+  switch (result.reason) {
+    case "audience_mismatch":
+      throw new ApiError(
+        "google_audience_mismatch",
+        401,
+        "That Google token was issued for a different app than this one. The app must use the OAuth client id this server is configured with.",
+      );
+    case "expired":
+      throw new ApiError("google_token_expired", 401, "That Google token has expired. Sign in again to get a fresh one.");
+    case "not_yet_valid":
+      throw new ApiError("google_token_not_yet_valid", 401, "That Google token is not valid yet. Check the device clock.");
+    case "unknown_signing_key":
+      throw new ApiError("google_token_invalid", 401, "Google token rejected: its signing key is not one of Google's current keys.");
+    case "bad_signature":
+      throw new ApiError("google_token_invalid", 401, "Google token rejected: its signature is not Google's.");
+    case "wrong_issuer":
+      throw new ApiError("google_token_invalid", 401, "Google token rejected: it was not issued by Google accounts.");
+    case "no_subject":
+    case "malformed_token":
+    default:
+      throw new ApiError("google_token_invalid", 401, "Google token rejected: it is not a well-formed Google ID token.");
+  }
+}
+
 authRoutes.post("/google", async (c) => {
   await enforceRateLimit(c.env, "auth", clientIp(c), 10, 60);
   const clientId = requireGoogleConfigured(c);
   const body = await parseJson(c, deviceSchema.extend({ id_token: z.string().min(20) }));
-  const identity = await verifyGoogleIdToken(
-    body.id_token,
-    clientId,
-    c.env.GOOGLE_JWKS_URL ?? "https://www.googleapis.com/oauth2/v3/certs",
+  const identity = googleIdentityOrThrow(
+    await verifyGoogleIdToken(
+      body.id_token,
+      clientId,
+      c.env.GOOGLE_JWKS_URL ?? "https://www.googleapis.com/oauth2/v3/certs",
+    ),
   );
-  if (!identity) throw errors.unauthorized("Google token rejected.");
 
   let user = await c.env.DB.prepare(`SELECT * FROM users WHERE google_sub = ?`).bind(identity.sub).first<any>();
   let created = false;
@@ -129,12 +161,13 @@ authRoutes.post("/link/google", requireAuth, async (c) => {
   const { user, deviceId } = auth(c);
   const clientId = requireGoogleConfigured(c);
   const body = await parseJson(c, z.object({ id_token: z.string().min(20) }));
-  const identity = await verifyGoogleIdToken(
-    body.id_token,
-    clientId,
-    c.env.GOOGLE_JWKS_URL ?? "https://www.googleapis.com/oauth2/v3/certs",
+  const identity = googleIdentityOrThrow(
+    await verifyGoogleIdToken(
+      body.id_token,
+      clientId,
+      c.env.GOOGLE_JWKS_URL ?? "https://www.googleapis.com/oauth2/v3/certs",
+    ),
   );
-  if (!identity) throw errors.unauthorized("Google token rejected.");
   const owner = await c.env.DB.prepare(`SELECT id FROM users WHERE google_sub = ?`).bind(identity.sub).first<{ id: string }>();
   if (owner && owner.id !== user.id) throw errors.conflict("That Google account is already linked.");
   await c.env.DB.prepare(

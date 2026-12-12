@@ -70,9 +70,11 @@ describe("Google Sign-In verification", () => {
       name: "مستخدم",
     });
     await withJwks(jwks, async (url) => {
-      const identity = await verifyGoogleIdToken(token, "test-client-id.apps.googleusercontent.com", url);
-      expect(identity?.sub).toBe("google-user-123");
-      expect(identity?.emailVerified).toBe(true);
+      const result = await verifyGoogleIdToken(token, "test-client-id.apps.googleusercontent.com", url);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.identity.sub).toBe("google-user-123");
+      expect(result.identity.emailVerified).toBe(true);
     });
   });
 
@@ -87,8 +89,9 @@ describe("Google Sign-In verification", () => {
     });
     const other = await makeGoogleToken({ sub: "someone" });
     await withJwks(other.jwks, async (url) => {
-      const identity = await verifyGoogleIdToken(token, "test-client-id.apps.googleusercontent.com", url);
-      expect(identity).toBeNull();
+      const result = await verifyGoogleIdToken(token, "test-client-id.apps.googleusercontent.com", url);
+      // Same kid, different key: the key is found and the signature is what fails.
+      expect(result).toEqual({ ok: false, reason: "bad_signature" });
     });
   });
 
@@ -102,8 +105,8 @@ describe("Google Sign-In verification", () => {
       exp: now + 600,
     });
     await withJwks(jwks, async (url) => {
-      const identity = await verifyGoogleIdToken(token, "test-client-id.apps.googleusercontent.com", url);
-      expect(identity).toBeNull();
+      const result = await verifyGoogleIdToken(token, "test-client-id.apps.googleusercontent.com", url);
+      expect(result).toEqual({ ok: false, reason: "audience_mismatch" });
     });
   });
 
@@ -117,8 +120,26 @@ describe("Google Sign-In verification", () => {
       exp: now - 1800,
     });
     await withJwks(jwks, async (url) => {
-      const identity = await verifyGoogleIdToken(token, "test-client-id.apps.googleusercontent.com", url);
-      expect(identity).toBeNull();
+      const result = await verifyGoogleIdToken(token, "test-client-id.apps.googleusercontent.com", url);
+      expect(result).toEqual({ ok: false, reason: "expired" });
+    });
+  });
+
+  it("names an audience mismatch rather than calling the token invalid", async () => {
+    // A token minted for another app is genuine Google output. The route answers it with its own
+    // code, because "Google sign-in is broken" is the wrong thing to go and debug when the real
+    // cause is a client id that does not match the one this server was configured with.
+    const now = Math.floor(Date.now() / 1000);
+    const { token, jwks } = await makeGoogleToken({
+      sub: "google-user-123",
+      aud: "some-other-app.apps.googleusercontent.com",
+      iss: "https://accounts.google.com",
+      iat: now,
+      exp: now + 600,
+    });
+    await withJwks(jwks, async (url) => {
+      const result = await verifyGoogleIdToken(token, "test-client-id.apps.googleusercontent.com", url);
+      expect(result).toEqual({ ok: false, reason: "audience_mismatch" });
     });
   });
 });

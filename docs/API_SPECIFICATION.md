@@ -133,6 +133,22 @@ Android Google Sign-In: send the ID token from `GoogleSignInAccount.idToken`.
 ```
 → `200 { "user": User, "tokens": Tokens, "created": true|false }`
 
+The ID token is verified against Google's published keys and against this server's own client id
+(`GOOGLE_CLIENT_ID`, a Worker secret), and refusals say which check failed rather than collapsing
+into one message:
+
+| `error.code` | meaning |
+|---|---|
+| `google_audience_mismatch` | the token is genuine but was minted for another app: the app is pointed at a different OAuth client id than this server |
+| `google_token_expired` | the token's `exp` has passed; sign in again for a fresh one |
+| `google_token_not_yet_valid` | `iat` is in the future; usually a device clock |
+| `google_token_invalid` | not a well-formed Google ID token, wrong issuer, or a signature that is not Google's |
+| `google_sign_in_unavailable` | `503`; no client id is configured on this deployment yet |
+
+While the Google Cloud consent screen is in **Testing**, only the accounts listed as test users can
+complete sign-in at all; everyone else is stopped inside Google before the app ever gets a token.
+That is a console setting, not something this endpoint can see.
+
 Server verifies the ID token signature against Google's JWKS, checks `aud` equals the app's
 OAuth client ID, checks `exp`, and keys the account on `sub` (never on email alone).
 
