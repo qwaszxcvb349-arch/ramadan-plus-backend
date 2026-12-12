@@ -14,6 +14,8 @@ export interface JwtPayload {
   did: string;
   iat: number;
   exp: number;
+  /** The account's token epoch when this token was minted; a password change bumps the account's. */
+  epoch?: number;
 }
 
 export async function signJwt(payload: JwtPayload, secret: string): Promise<string> {

@@ -38,9 +38,13 @@ describe("password recovery without a mail provider", () => {
     const fresh = await api("/auth/email/login", { body: { email, password: "second-password-2", device_id: `new-${tag()}` } });
     expect(fresh.status).toBe(200);
 
-    // The session from before the recovery no longer works.
+    // The session from before the recovery no longer works...
     const stale = await api("/me", { token });
     expect(stale.status).toBe(401);
+    // ...and the token the recovery itself handed back does work. This is the one that matters:
+    // the cut-off is compared in whole seconds, so a recovery must not invalidate its own token.
+    const current = await api("/me", { token: recovered.body.tokens.access_token });
+    expect(current.status).toBe(200);
   });
 
   it("refuses the code a second time", async () => {

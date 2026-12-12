@@ -17,3 +17,5 @@ ALTER TABLE users ADD COLUMN recovery_code_issued_at TEXT;
 -- someone's hands keeps working until it expires. A recovery is usually a response to exactly that,
 -- so it also moves this line, and requireAuth refuses anything issued before it.
 ALTER TABLE users ADD COLUMN tokens_valid_after TEXT;
+-- The epoch is what actually enforces it: a token carries the epoch it was minted with.
+ALTER TABLE users ADD COLUMN token_epoch INTEGER NOT NULL DEFAULT 0;

@@ -36,7 +36,8 @@ function isValidDate(value: string): boolean {
 
 // ---- daily deeds -----------------------------------------------------------
 
-async function ensureAssignments(env: Env, userId: string, date: string) {
+/** Exported for GET /sync, which must show the same 30 deeds /daily/today would create. */
+export async function ensureAssignments(env: Env, userId: string, date: string) {
   const existing = await env.DB.prepare(
     `SELECT * FROM daily_assignments WHERE user_id = ? AND date = ? ORDER BY position ASC`,
   )

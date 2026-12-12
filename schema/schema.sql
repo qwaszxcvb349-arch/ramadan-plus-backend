@@ -27,6 +27,9 @@ CREATE TABLE IF NOT EXISTS users (
   -- Access tokens issued before this instant stop working. Set when a password is recovered or
   -- reset, so a recovery also ends whatever session the old password had.
   tokens_valid_after        TEXT,
+  -- Bumped whenever the password changes. Tokens carry the epoch they were minted with, so an old
+  -- token is refused by comparison rather than by clock.
+  token_epoch               INTEGER NOT NULL DEFAULT 0,
   is_suspended      INTEGER NOT NULL DEFAULT 0,
   created_at        TEXT NOT NULL,
   updated_at        TEXT NOT NULL

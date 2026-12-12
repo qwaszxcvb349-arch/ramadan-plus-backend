@@ -261,7 +261,10 @@ authRoutes.post("/password/reset/confirm", async (c) => {
       .bind(newHash, salt, nowIso(), row.user_id),
     c.env.DB.prepare(`UPDATE password_resets SET used_at = ? WHERE token_hash = ?`).bind(nowIso(), hash),
     c.env.DB.prepare(`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`).bind(nowIso(), row.user_id),
-    c.env.DB.prepare(`UPDATE users SET tokens_valid_after = ? WHERE id = ?`).bind(nowIso(), row.user_id),
+    c.env.DB.prepare(`UPDATE users SET token_epoch = token_epoch + 1, tokens_valid_after = ? WHERE id = ?`).bind(
+      nowIso(),
+      row.user_id,
+    ),
   ]);
   return c.json({});
 });
@@ -305,7 +308,11 @@ authRoutes.post("/email/recover", async (c) => {
       nowIso(),
       user.id,
     ),
-    c.env.DB.prepare(`UPDATE users SET tokens_valid_after = ? WHERE id = ?`).bind(nowIso(), user.id),
+    // Ends every access token minted before now, and records when it happened.
+    c.env.DB.prepare(`UPDATE users SET token_epoch = token_epoch + 1, tokens_valid_after = ? WHERE id = ?`).bind(
+      nowIso(),
+      user.id,
+    ),
   ]);
   const recoveryCode = await issueRecoveryCode(c.env, user.id);
   const fresh = await c.env.DB.prepare(`SELECT * FROM users WHERE id = ?`).bind(user.id).first<any>();

@@ -34,10 +34,13 @@ describe("a second device finds the first one's progress", () => {
     expect(sync.body.server_time).toBeTruthy();
   });
 
-  it("gives a brand-new account an empty but complete answer", async () => {
+  it("gives a brand-new account a complete answer, with today's deeds already materialised", async () => {
     const user = await newUser("جديد");
     const sync = await api("/sync", { token: user.token });
     expect(sync.status).toBe(200);
+    // The first call on a second phone must not show an empty deed list for a day the server has
+    // simply not been asked about yet.
+    expect(sync.body.daily.items.length).toBe(30);
     expect(sync.body.quran.progress).toBeNull();
     expect(sync.body.quran.bookmarks).toEqual([]);
     expect(sync.body.quran.bookmarks_total).toBe(0);

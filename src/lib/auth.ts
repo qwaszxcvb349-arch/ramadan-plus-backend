@@ -116,7 +116,14 @@ export async function issueTokens(env: Env, userId: string, deviceId: string): P
   const accessTtl = Number(env.ACCESS_TOKEN_TTL_SECONDS ?? 1800);
   const refreshTtl = Number(env.REFRESH_TOKEN_TTL_SECONDS ?? 5184000);
   const now = Math.floor(Date.now() / 1000);
-  const access = await signJwt({ sub: userId, did: deviceId, iat: now, exp: now + accessTtl }, env.JWT_SECRET);
+  // The account's token epoch travels inside the token. Changing the password bumps the account's
+  // epoch, which ends every token minted before it - no timestamps to compare, so a token issued in
+  // the same second as the change is not caught by accident.
+  const epochRow = await env.DB.prepare(`SELECT token_epoch FROM users WHERE id = ?`).bind(userId).first<{ token_epoch: number }>();
+  const access = await signJwt(
+    { sub: userId, did: deviceId, iat: now, exp: now + accessTtl, epoch: epochRow?.token_epoch ?? 0 },
+    env.JWT_SECRET,
+  );
   const refresh = randomToken(32);
   const refreshHash = await sha256Hex(refresh);
   const sessionId = newId();
@@ -187,7 +194,9 @@ export const requireAuth: MiddlewareHandler<{ Bindings: Env; Variables: { auth: 
   // A password recovery ends every session, including the access tokens already handed out: a JWT
   // carries no server-side state, so the account keeps the cut-off and this is where it is read.
   const cutoff = (user as any).tokens_valid_after as string | null | undefined;
-  if (cutoff && payload.iat * 1000 < Date.parse(cutoff)) {
+  // A token minted before the account's current epoch ended when the password changed. Compared as
+  // a counter rather than a timestamp: two events in the same second are still ordered.
+  if ((payload.epoch ?? 0) !== ((user as any).token_epoch ?? 0)) {
     throw new ApiError("session_ended", 401, "This session ended when the password was changed. Sign in again.");
   }
   c.set("auth", { user, deviceId: payload.did });

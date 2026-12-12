@@ -18,6 +18,7 @@ import referenceRoutes from "./routes/references";
 import selfHealRoutes from "./routes/selfheal";
 import { getPointsSummary } from "./domain/points";
 import { DEED_BY_ID } from "./domain/deeds";
+import { ensureAssignments } from "./routes/worship";
 
 export { Inbox } from "./durable/inbox";
 
@@ -88,9 +89,9 @@ app.get("/v1/sync", requireAuth, async (c) => {
     c.env.DB.prepare(`SELECT COUNT(*) AS days FROM fajr_records WHERE user_id = ?`)
       .bind(user.id)
       .first<{ days: number }>(),
-    c.env.DB.prepare(`SELECT * FROM daily_assignments WHERE user_id = ? AND date = ? ORDER BY position ASC`)
-      .bind(user.id, date)
-      .all<any>(),
+    // Materialised here as well as in /daily/today: a second device's first call must not show an
+    // empty deed list for a day the server has simply not been asked about yet.
+    ensureAssignments(c.env, user.id, date),
     c.env.DB.prepare(
       `SELECT (SELECT COUNT(*) FROM user_badges WHERE user_id = ?) AS badges,
               (SELECT COUNT(*) FROM user_titles WHERE user_id = ?) AS titles,
@@ -113,7 +114,7 @@ app.get("/v1/sync", requireAuth, async (c) => {
       khatma: khatma ?? null,
     },
     fajr_days: fajr?.days ?? 0,
-    daily: { date, items: (deeds.results ?? []).map(deedViewForSync) },
+    daily: { date, items: (deeds ?? []).map(deedViewForSync) },
     rewards: rewards ?? { badges: 0, titles: 0, frames: 0, certificates: 0 },
     friends_changed: true,
     cursor: new Date().toISOString(),
