@@ -15,19 +15,20 @@ describe("the app's own envelope", () => {
       install: "install-abc",
       device: "android 14 (sdk 34) · samsung SM-A155F · app 0.9",
       events: [
-        { at: 1765572000000, kind: "playback", message: "تعذر تشغيل التلاوة", count: 3, detail: "surah=2 ayah=255 reciter=alafasy" },
-        { at: 1765572001000, kind: "network", message: "GET /me answered 500", count: 1 },
+        { id: "row-7f3a", at: 1765572000000, kind: "playback", message: "تعذر تشغيل التلاوة", count: 3, detail: "surah=2 ayah=255 reciter=alafasy" },
+        { id: "row-9c1b", at: 1765572001000, kind: "network", message: "GET /me answered 500", count: 1 },
       ],
     };
     const res = await api("/errors", { body });
     expect(res.status).toBe(202);
     expect(res.body.accepted).toBe(2);
     // The app drops exactly what is echoed: its own kind|message key, plus the event time.
+    // The app acknowledges by the id it generated, so that exact string comes back, verbatim.
     expect(res.body.ack).toEqual([
-      { id: "playback|تعذر تشغيل التلاوة", signature: "playback|تعذر تشغيل التلاوة", at: 1765572000000 },
-      { id: "network|GET /me answered 500", signature: "network|GET /me answered 500", at: 1765572001000 },
+      { id: "row-7f3a", signature: "playback|تعذر تشغيل التلاوة", at: 1765572000000 },
+      { id: "row-9c1b", signature: "network|GET /me answered 500", at: 1765572001000 },
     ]);
-    expect(res.body.ids).toContain("playback|تعذر تشغيل التلاوة");
+    expect(res.body.ids).toEqual(["row-7f3a", "row-9c1b"]);
 
     const rows = await db()
       .prepare(`SELECT kind, message, detail, occurrence_count, install_id, client_ts FROM client_errors WHERE install_id = 'install-abc' ORDER BY client_ts`)
@@ -52,6 +53,19 @@ describe("the app's own envelope", () => {
     expect(second.body.duplicates).toBe(1);
     expect(second.body.ack).toEqual([{ id: "crash|same crash", signature: "crash|same crash", at: 1765572000000 }]);
     const count = await db().prepare(`SELECT COUNT(*) AS n FROM client_errors WHERE install_id = 'install-retry'`).first<{ n: number }>();
+    expect(count?.n).toBe(1);
+  });
+
+  it("keeps an event with an id to one row per install, and acks that id again", async () => {
+    const event = { id: "row-retry-1", at: 1765572000000, kind: "crash", message: "same crash", count: 2 };
+    const body = { client: "c", install: "install-id-retry", device: "d", events: [event] };
+    const first = await api("/errors", { body });
+    const second = await api("/errors", { body });
+    expect(first.body.ids).toEqual(["row-retry-1"]);
+    expect(second.body.accepted).toBe(0);
+    expect(second.body.duplicates).toBe(1);
+    expect(second.body.ack[0].id).toBe("row-retry-1");
+    const count = await db().prepare(`SELECT COUNT(*) AS n FROM client_errors WHERE install_id = 'install-id-retry'`).first<{ n: number }>();
     expect(count?.n).toBe(1);
   });
 

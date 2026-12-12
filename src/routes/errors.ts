@@ -122,7 +122,9 @@ function fromEvent(event: unknown, envelope: { install: string | null; client: s
   const count = Math.min(Math.max(Math.trunc(Number(pick(row, ["count", "occurrences", "hits"]) ?? 1)) || 1, 1), 100_000);
   return {
     raw: JSON.stringify(event).slice(0, RAW_LIMIT),
-    client_id: null,
+    // The app generates a random id per row and acknowledges only rows whose own id comes back.
+    // It is echoed exactly as sent; only an absurdly long one is cut, and a real one is a uuid.
+    client_id: asText(pick(row, ["id", "client_id", "clientId", "row_id"]), 200),
     kind,
     message,
     detail,
@@ -259,11 +261,16 @@ errorRoutes.post("/errors", async (c) => {
   // The same event again is the same row: install, the app's own signature, and the event's time.
   // A recurrence later carries a later time, so it is its own row and the history survives.
   const keys = await Promise.all(
-    taken.map(async (row) =>
-      row.client_id
-        ? await sha256Hex(`${userId ?? "anon"}:${row.client_id}`)
-        : await sha256Hex(`${row.install_id ?? "noinstall"}:${row.signature ?? row.message ?? ""}:${row.at ?? "noat"}`),
-    ),
+    taken.map(async (row) => {
+      // One event, one row, whichever way the client identifies it: per install when the app sent
+      // its own row id (a retry of a lost response must not double-store), otherwise the signature
+      // and the event's time.
+      if (row.install_id) {
+        return sha256Hex(`${row.install_id}:${row.client_id ?? `${row.signature ?? row.message ?? ""}:${row.at ?? "noat"}`}`);
+      }
+      if (row.client_id) return sha256Hex(`${userId ?? "anon"}:${row.client_id}`);
+      return sha256Hex(`${row.signature ?? row.message ?? ""}:${row.at ?? "noat"}`);
+    }),
   );
 
   const batch = taken.map((row, index) =>
