@@ -68,6 +68,8 @@ export function errorResponse(c: Context, err: unknown) {
   // error. Proven at 800 simultaneous connections, where every failure carried this message.
   if (/D1 DB is overloaded|too many resources consumed|database is overloaded/i.test(message)) {
     console.error("d1_overloaded", message);
+    // Both forms: the standard header for anything that reads HTTP properly, and the field the app
+    // already reads on every other retryable answer.
     return c.json(
       {
         error: {
@@ -78,6 +80,7 @@ export function errorResponse(c: Context, err: unknown) {
         },
       },
       503,
+      { "retry-after": "2" },
     );
   }
   const exhausted = storageExhausted(message);
