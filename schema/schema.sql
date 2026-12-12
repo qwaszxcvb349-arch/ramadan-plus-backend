@@ -255,6 +255,26 @@ CREATE TABLE IF NOT EXISTS statuses (
 CREATE INDEX IF NOT EXISTS ix_statuses_live ON statuses(expires_at);
 CREATE INDEX IF NOT EXISTS ix_statuses_user ON statuses(user_id, created_at DESC);
 
+CREATE TABLE IF NOT EXISTS client_errors (
+  id          TEXT PRIMARY KEY,
+  user_id     TEXT REFERENCES users(id) ON DELETE CASCADE,
+  client_id   TEXT,
+  dedupe_key  TEXT,
+  kind        TEXT NOT NULL,
+  message     TEXT,
+  detail      TEXT,
+  app_version TEXT,
+  platform    TEXT,
+  device      TEXT,
+  client_ts   TEXT,
+  ip_hash     TEXT,
+  raw         TEXT,
+  received_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_client_errors_dedupe ON client_errors(dedupe_key);
+CREATE INDEX IF NOT EXISTS ix_client_errors_received ON client_errors(received_at DESC);
+CREATE INDEX IF NOT EXISTS ix_client_errors_kind ON client_errors(kind, received_at DESC);
+
 CREATE TABLE IF NOT EXISTS status_views (
   status_id TEXT NOT NULL REFERENCES statuses(id) ON DELETE CASCADE,
   viewer_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
