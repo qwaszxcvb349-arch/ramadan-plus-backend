@@ -331,24 +331,53 @@ are already gone because KV holds them with a 24-hour TTL.
 
 ### The app's error log
 
-The app keeps a bounded queue of its own errors on the phone and posts it here. The route is
-deliberately forgiving about shape, because the report worth having most is the one from before
-sign-in.
+The app keeps a bounded queue of its own failures on the phone and posts it here, in one envelope.
 
 - `POST /errors` — no authentication required; a bearer token is used when it is present and valid
   to attach the account, and an expired one does not refuse the row.
-  Body: a bare array of rows, `{ "items": [ ... ] }`, or one row on its own.
-  A row: `{ "client_id", "kind": "crash"|"playback"|"network"|"other", "message", "detail",
-  "app_version", "platform", "device", "client_ts" }`. Unknown fields are kept with the row.
-  → `202 { "accepted": 1, "duplicates": 0, "dropped": 0, "ids": ["<client_id>", ...] }`
-  `ids` echoes every client row id the server has taken (new or already stored), which is what lets
-  the queue drop exactly what landed and keep the rest. A row with neither a message nor a detail is
-  not stored. Past the daily cap the answer is still `202` with `"reason": "daily_cap"` and nothing
-  stored, so the phone keeps its rows instead of losing them.
+  Headers: `Content-Type: application/json`, `X-Error-Client: ramadan-plus-android`,
+  `X-Error-Install: <random per install>`.
+  ```json
+  {
+    "client": "ramadan-plus-android",
+    "install": "b1f0…-uuid",
+    "device": "android 14 (sdk 34) · samsung SM-A155F · app 0.9",
+    "events": [
+      {"at": 1765572000000, "kind": "playback", "message": "…", "count": 3, "detail": "surah=2 ayah=255 …"}
+    ]
+  }
+  ```
+  Each event becomes one row. `kind` and `message` are stored verbatim (they are the app's row
+  identity, `kind + "|" + message`), `count` is stored in `occurrence_count` because it is the app's
+  collapse of repeats and the only record of how often something failed, `install` in `install_id`,
+  and `at` in `client_ts` (as an ISO time) and echoed back as sent.
+
+  → `202`
+  ```json
+  {
+    "accepted": 2, "duplicates": 0, "dropped": 0,
+    "ids": ["playback|…", "network|…"],
+    "ack": [
+      {"id": "playback|…", "signature": "playback|…", "at": 1765572000000}
+    ]
+  }
+  ```
+  **The app must drop only the rows listed in `ack`, never a whole 2xx.** `ack` carries one entry per
+  row the server now holds, including a row that was already stored from an earlier attempt
+  (`duplicates`), so a lost response costs nothing. `id` is the client's own id when it sent one and
+  the `kind|message` signature otherwise.
+
   Limits: 200 rows and 128 KB a request, 30 requests an hour per address, 5,000 rows a day in total.
-  A retry of the same `client_id` from the same account stores nothing twice.
-- `GET /errors?limit=&kind=&since=` → `{ items, by_kind, limit }`, newest first. Developer side only:
-  it needs the self-heal service token (`SELF_HEAL_TOKEN`), and no app holds it.
+  Past the daily cap the answer is still `202` with `"reason": "daily_cap"` and nothing stored, so
+  the phone keeps its rows. An envelope whose events carry neither a message nor a detail is a
+  `400` — the rows stay on the phone rather than being deleted for nothing.
+
+  The three earlier shapes (a bare array, `{ "items": [...] }`, one row object) still work, and their
+  rows come back with their `client_id`.
+
+- `GET /errors?limit=&kind=&since=` → `{ items, by_kind, limit }`, newest first, with `by_kind`
+  carrying rows, total hits (`SUM(occurrence_count)`) and distinct installs. Developer side only: it
+  needs the self-heal service token (`SELF_HEAL_TOKEN`), and no app holds it.
 
 ### A database over its budget
 

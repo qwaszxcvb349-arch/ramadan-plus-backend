@@ -2,7 +2,7 @@
 
 Command: `npm test` (vitest with `@cloudflare/vitest-pool-workers`).
 Runtime: the real Workers runtime (workerd) with a real D1 database. Not mocks, not Node.
-Result at the time of writing: **179 passed, 0 failed** (19 files).
+Result at the time of writing: **182 passed, 0 failed** (19 files).
 
 | file | covers |
 |---|---|
@@ -162,3 +162,21 @@ Note: storage isolation is off in `vitest.config.ts` because a Durable Object so
   budget gets a truthful 503 to retry instead of a lie about a server bug, and the retry absorbs the
   tail. Raising the ceiling means fewer queries per request or a paid D1, and the free tier is the
   project's rule.
+
+### The client's own envelope, 2026-12-12 (version 4ff7ef77, commit 432349d)
+
+- Found before a phone shipped it: the app posts one object,
+  `{client, install, device, events:[{at, kind, message, count, detail}]}`, which the first version of
+  the route treated as a single row, found no message in, stored nothing, and still answered 202. The
+  app deletes every row it posted on any 2xx, so every error it reported would have been dropped on
+  the phone. The client files were then supplied and the route was rewritten against them.
+- Migration `0014_error_envelope.sql` applied live: `install_id`, `client_name`,
+  `occurrence_count`, and an index on install.
+- Live checks against production with the exact body `ErrorLog.json()` builds, 5 of 5: two events
+  stored with `accepted: 2` and `ack` carrying `kind|message` plus `at`; the same batch again gives
+  `accepted: 0, duplicates: 2` and the same `ack`; an envelope whose events carry nothing is `400`;
+  the older array shape still returns its `client_id`. Read back in the console, the playback row
+  carries `occurrence_count = 3`, which is the app's collapsed repeat count.
+- The test rows from those checks were deleted; the table is empty.
+- Not exercised: `GET /errors` with the real service token (its value is not in this agent's hands;
+  without it the route answers 401, which was checked).
