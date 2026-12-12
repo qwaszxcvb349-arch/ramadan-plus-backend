@@ -2,7 +2,7 @@
 
 Command: `npm test` (vitest with `@cloudflare/vitest-pool-workers`).
 Runtime: the real Workers runtime (workerd) with a real D1 database. Not mocks, not Node.
-Result at the time of writing: **138 passed, 0 failed** (14 files).
+Result at the time of writing: **170 passed, 0 failed** (18 files).
 
 | file | covers |
 |---|---|
@@ -15,11 +15,12 @@ Result at the time of writing: **138 passed, 0 failed** (14 files).
 | `tests/assistant.test.ts` (9) | a grounded answer carries the stored text and its credit; the retrieved sources are in the prompt; a fabricated hadith is refused and comes back as a decline; nothing retrieved means no model call at all; provider failure returns 503, not a fake answer; the daily cap; memory across a follow-up; the cache; a decline is stored in history as a decline |
 | `tests/groups.test.ts` (4) | inviting a stranger is refused with 403 and creates nothing; a second pending invite and an invite to an existing member are both 409; the pending-invite list shows the invite with its group and inviter and drops it once answered; a group challenge created on one phone is listed to every member with participant count and joined flag, and 404s for an outsider |
 | `tests/grounding.test.ts` (20) | the worker and the ingest script normalise identically; retrieval finds the fasting ayat for a question about fasting while ill and returns the stored text byte for byte with its grade and credit; an unrelated question returns nothing at all; the references endpoint carries the Tanzil and HadeethEnc notices; **a fabricated hadith with a real reference is refused** (`quote_not_in_corpus`), as are an unknown id, an id retrieval never offered, an answer with no citations and a malformed answer; a grounded answer passes and its source text is the corpus's own; the per-IP limit on the references endpoints |
-| `tests/accounts.test.ts` (7) | deleting an account removes it and its sessions and devices; a second delete answers 401 rather than 404; a group is handed to the earliest-joined member with the server's own notice; a group whose owner was the only member is deleted; **a group whose conversation already has messages still hands over, and the notice takes the next seq** (this one answered 500 before the fix, so the account could not be deleted at all); a gift the recipient received survives with the sender tombstoned; the deletion is one transaction so a mid-request failure leaves the account intact |
+| `tests/accounts.test.ts` (8) | deleting an account removes it and its sessions and devices; a second delete answers 401 rather than 404; a group is handed to the earliest-joined member with the server's own notice; a group whose owner was the only member is deleted; **a group whose conversation already has messages still hands over, and the notice takes the next seq** (this one answered 500 before the fix, so the account could not be deleted at all); a gift the recipient received survives with the sender tombstoned; the deletion is one transaction so a mid-request failure leaves the account intact; **a friendship is listed to both people, whichever id sorts first** |
 | `tests/recovery.test.ts` (6) | the recovery code is shown once at signup in a shape that cannot be misread; it sets a new password, ends the old sessions and issues a fresh code; the spent code is refused the second time; a wrong code and an unknown email answer identically; a signed-in account can rotate its own code and the old one stops working; a Google account is told it has no code |
 | `tests/sync.test.ts` (2) | one call carries the profile, points, settings, reading position, bookmarks with a total, khatma plan, fajr days, today's deeds in the same shape as `/daily/today`, and reward counts; a brand-new account gets an empty but complete answer rather than a 404 |
 | `tests/media-lifecycle.test.ts` (4) | upload, set as the profile picture, read it back, then delete it and find the profile no longer points at it; a file in a message is refused with 409 and stays readable to the other member; another account cannot delete it; the per-account file count stops an upload at 413 and freeing one lets it through |
 | `tests/rewards.test.ts` (6) | a fresh account has only the rewards whose rule is "none"; a points total grants the badge, title and frame once and re-reading keeps the first earned_at; the Fajr 30 certificate is issued once with a server-derived serial and cannot be issued twice; one person's titles and certificates stay out of another's view; a chosen title and frame are stored, a null clears the choice without taking the reward away, and an unearned one is 403 |
+| `tests/statuses.test.ts` (14) | a text status is stored trimmed with its own 24-hour expiry; an empty one and an image status with no media are both 400; an image status is built on a file uploaded with `purpose=status` (which carries an expiry) and refused on a message upload with the reason; a friend sees the author once with an unseen count and a stranger sees nothing, cannot read the author's list and cannot mark it seen; a block hides both ways; my own statuses come first and are never counted unseen for me; seen is 204 twice and counts one viewer; the owner looking at their own status is not a viewer; delete is own-only, takes the picture with it and frees the quota; an expired row stops showing immediately and cannot be marked seen; the purge removes expired rows and their media rows and leaves live ones alone |
 | `tests/realtime.test.ts` (2) | WebSocket upgrade refused without a valid token; a message sent over REST reaches the other member's open socket as `message.new` |
 
 ## Live checks against the deployed service
@@ -99,3 +100,30 @@ Note: storage isolation is off in `vitest.config.ts` because a Durable Object so
   substituted; one that is a source's text missing a word is repaired to that source.
 - Cosmetic, not correctness: a hadith whose own text contains «...» produces nested quote marks
   after substitution.
+
+## Statuses, deployed 2026-12-12 (version 91c9ead1, commit 4c88dfa)
+
+- `npx vitest run` → 18 files, 170 tests, green; `npx tsc --noEmit` clean.
+- Migration `0012_statuses.sql` applied to the live database. The `statuses` table there was still
+  the original sketch (type/metadata, no media) and held 0 rows, so it was dropped and recreated;
+  `status_views` was created and `media.expires_at` added. Verified in the D1 console afterwards by
+  reading `sqlite_master` and `pragma_table_info('media')`.
+- Live run against `https://ramadan-plus-backend.hmoo-al-king.workers.dev/v1` with three real
+  accounts (two friends and a stranger), all deleted at the end (204 each):
+  - friend request → accept; `GET /friends` now lists the other person **from both sides**, and
+    `GET /me` shows `counters.friends: 1` for both. Before this deploy one of the two saw an empty
+    friend list, because `friends` stores the pair once, in id order.
+  - `POST /statuses {kind:text}` → 201, body trimmed, `expires_at - created_at` exactly 24 hours.
+  - `POST /statuses {kind:text, body:"   "}` → 400.
+  - `POST /media` without `purpose` → 201 with `expires_at: null`; posting that file as a status →
+    400 `media_id: "Upload the file with purpose=status before posting it as a status."`
+  - `POST /media` with `purpose=status` → 201 with `expires_at` 24 hours out; `POST /statuses
+    {kind:image, media_id}` → 201; the picture served (200).
+  - Friend's `GET /statuses` → one entry for the author with 2 statuses and `unseen_count: 2`;
+    stranger's → `items: []`, `GET /statuses/{author}` → 404, seen → 404.
+  - `POST /statuses/{id}/seen` → 204, then 204 again; the author sees `seen_count: 1`; the friend's
+    `unseen_count` drops to 1.
+  - The other account deleting the status → 404; the owner → 204; the picture then 404; only the
+    text status remains.
+- Not proven live: the cron itself. The deploy reports `schedule: 0 3 * * *`, and the purge it runs
+  is covered by tests, but no scheduled run has fired yet; the first is 03:00 UTC on 2026-12-13.
