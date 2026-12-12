@@ -6,7 +6,7 @@ import { newId } from "../lib/ids";
 import { notify } from "../lib/notify";
 import { enforceRateLimit } from "../lib/ratelimit";
 import { conversationMember, conversationMemberIds } from "../lib/social";
-import { getMedia, putMedia } from "../lib/storage";
+import { deleteMedia, getMedia, putMedia } from "../lib/storage";
 
 const mediaRoutes = new Hono<App>();
 
@@ -59,6 +59,29 @@ mediaRoutes.post("/media", requireAuth, async (c) => {
   const mime = sniffMime(bytes);
   if (!mime) throw errors.unsupportedType("Unrecognised file contents.");
   if (!rule.mime.includes(mime)) throw errors.unsupportedType(`${mime} is not allowed for ${kind}.`);
+
+  // Per-user quota. The free plan gives 1 GB of KV for the whole project, and one person with a
+  // loop could fill it, so the limit is on the account rather than on the request: total bytes and
+  // total objects, both freed by DELETE /media/{id}.
+  const quotaBytes = Number((c.env as any).MEDIA_USER_QUOTA_BYTES ?? 20 * 1024 * 1024);
+  const quotaItems = Number((c.env as any).MEDIA_USER_QUOTA_ITEMS ?? 200);
+  const used = await c.env.DB.prepare(
+    `SELECT COALESCE(SUM(byte_size), 0) AS bytes, COUNT(*) AS items FROM media WHERE owner_id = ?`,
+  )
+    .bind(user.id)
+    .first<{ bytes: number; items: number }>();
+  const usedBytes = used?.bytes ?? 0;
+  const usedItems = used?.items ?? 0;
+  if (usedItems + 1 > quotaItems) {
+    throw errors.tooLarge(
+      `This account can keep ${quotaItems} files. Delete one first, or set a new profile picture and remove the old one.`,
+    );
+  }
+  if (usedBytes + bytes.byteLength > quotaBytes) {
+    throw errors.tooLarge(
+      `This account has ${Math.floor((quotaBytes - usedBytes) / 1024)} KB of its ${Math.floor(quotaBytes / (1024 * 1024))} MB left. Delete a file first.`,
+    );
+  }
 
   const id = newId();
   const key = `media/${user.id}/${id}`;
@@ -128,6 +151,49 @@ mediaRoutes.get("/media/:mediaId", requireAuth, async (c) => {
   const object = await getMedia(c.env, row.r2_key, row.mime_type);
   if (!object) throw errors.notFound();
   return object;
+});
+
+/**
+ * Delete one of my uploads. Owner only, and only when nothing points at it: a picture that is in a
+ * message is part of that conversation, so removing the bytes would leave a broken image in
+ * someone else's thread. An avatar is different - it is the owner's own decoration, so the
+ * reference is cleared in the same batch and the bytes go.
+ *
+ * This is the other half of the upload path: without it a person has no way to reclaim their quota
+ * and no way to take a picture down.
+ */
+mediaRoutes.delete("/media/:mediaId", requireAuth, async (c) => {
+  const { user } = auth(c);
+  const id = c.req.param("mediaId");
+  const row = await c.env.DB.prepare(`SELECT * FROM media WHERE id = ? AND owner_id = ?`)
+    .bind(id, user.id)
+    .first<{ id: string; r2_key: string; mime_type: string }>();
+  if (!row) throw errors.notFound();
+
+  const inMessage = await c.env.DB.prepare(
+    `SELECT 1 AS ok FROM messages WHERE media_id = ? AND deleted_at IS NULL LIMIT 1`,
+  )
+    .bind(id)
+    .first();
+  if (inMessage) {
+    throw errors.conflict("That file is in a message. Delete the message first.");
+  }
+
+  // The avatar references are cleared first: a user row or group row pointing at a deleted id is a
+  // broken picture nobody can fix from the client.
+  await c.env.DB.batch([
+    c.env.DB.prepare(`UPDATE users SET avatar_media_id = NULL, updated_at = ? WHERE avatar_media_id = ?`).bind(
+      new Date().toISOString(),
+      id,
+    ),
+    c.env.DB.prepare(`UPDATE groups SET avatar_media_id = NULL, updated_at = ? WHERE avatar_media_id = ?`).bind(
+      new Date().toISOString(),
+      id,
+    ),
+    c.env.DB.prepare(`DELETE FROM media WHERE id = ?`).bind(id),
+  ]);
+  await deleteMedia(c.env, row.r2_key);
+  return c.body(null, 204);
 });
 
 export default mediaRoutes;

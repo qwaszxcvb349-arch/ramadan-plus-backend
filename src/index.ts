@@ -17,6 +17,7 @@ import assistantRoutes from "./routes/assistant";
 import referenceRoutes from "./routes/references";
 import selfHealRoutes from "./routes/selfheal";
 import { getPointsSummary } from "./domain/points";
+import { DEED_BY_ID } from "./domain/deeds";
 
 export { Inbox } from "./durable/inbox";
 
@@ -55,17 +56,84 @@ app.route("/v1", assistantRoutes);
 app.route("/v1", referenceRoutes);
 app.route("/v1", selfHealRoutes);
 
+/**
+ * Everything a second device needs to look like the first one, in one call.
+ *
+ * The data was always on the server - points, deeds, the khatma plan, the reading position,
+ * bookmarks, notes, fajr days, settings - but a new phone had to make eight calls to find that
+ * out, and an app that does not make them shows an empty account. Nothing here is new state; it is
+ * one read of what is already stored, so no schema change was needed to make a second device
+ * agree with the first.
+ *
+ * Bookmarks are paged: the newest 20 and a total, with `GET /quran/bookmarks` for the rest.
+ */
 app.get("/v1/sync", requireAuth, async (c) => {
   const { user } = auth(c);
-  const points = await getPointsSummary(c.env, user.id);
+  const date = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Cairo" }).format(new Date());
+  const [points, settings, progress, bookmarks, bookmarkCount, khatma, fajr, deeds, rewards] = await Promise.all([
+    getPointsSummary(c.env, user.id),
+    c.env.DB.prepare(`SELECT * FROM user_settings WHERE user_id = ?`).bind(user.id).first<any>(),
+    c.env.DB.prepare(`SELECT * FROM quran_progress WHERE user_id = ?`).bind(user.id).first<any>(),
+    c.env.DB.prepare(
+      `SELECT id, surah, ayah, page, label, created_at FROM quran_bookmarks WHERE user_id = ? ORDER BY created_at DESC LIMIT 20`,
+    )
+      .bind(user.id)
+      .all<any>(),
+    c.env.DB.prepare(`SELECT COUNT(*) AS n FROM quran_bookmarks WHERE user_id = ?`)
+      .bind(user.id)
+      .first<{ n: number }>(),
+    c.env.DB.prepare(`SELECT * FROM khatma_plans WHERE user_id = ? ORDER BY created_at DESC LIMIT 1`)
+      .bind(user.id)
+      .first<any>(),
+    c.env.DB.prepare(`SELECT COUNT(*) AS days FROM fajr_records WHERE user_id = ?`)
+      .bind(user.id)
+      .first<{ days: number }>(),
+    c.env.DB.prepare(`SELECT * FROM daily_assignments WHERE user_id = ? AND date = ? ORDER BY position ASC`)
+      .bind(user.id, date)
+      .all<any>(),
+    c.env.DB.prepare(
+      `SELECT (SELECT COUNT(*) FROM user_badges WHERE user_id = ?) AS badges,
+              (SELECT COUNT(*) FROM user_titles WHERE user_id = ?) AS titles,
+              (SELECT COUNT(*) FROM user_frames WHERE user_id = ?) AS frames,
+              (SELECT COUNT(*) FROM certificates WHERE user_id = ?) AS certificates`,
+    )
+      .bind(user.id, user.id, user.id, user.id)
+      .first<any>(),
+  ]);
+
   return c.json({
     server_time: new Date().toISOString(),
     me: await serializeMe(c, c.env, user),
     points,
+    settings: settings ?? null,
+    quran: {
+      progress: progress ?? null,
+      bookmarks: bookmarks.results ?? [],
+      bookmarks_total: bookmarkCount?.n ?? 0,
+      khatma: khatma ?? null,
+    },
+    fajr_days: fajr?.days ?? 0,
+    daily: { date, items: (deeds.results ?? []).map(deedViewForSync) },
+    rewards: rewards ?? { badges: 0, titles: 0, frames: 0, certificates: 0 },
     friends_changed: true,
     cursor: new Date().toISOString(),
   });
 });
+
+/** The same shape /daily/today returns, so a client parses one deed shape wherever it sees one. */
+function deedViewForSync(row: any) {
+  const deed = DEED_BY_ID.get(row.deed_id);
+  return {
+    assignment_id: row.id,
+    deed_id: row.deed_id,
+    title_ar: deed?.title_ar ?? "",
+    description_ar: deed?.description_ar ?? "",
+    points: 15,
+    completed_at: row.completed_at,
+    retired: deed ? deed.retired : true,
+    successor_id: deed?.successor_id ?? null,
+  };
+}
 
 /** WebSocket upgrade. The token is verified here; the socket itself lives in the user's Inbox object. */
 app.get("/v1/ws", async (c) => {

@@ -21,6 +21,12 @@ CREATE TABLE IF NOT EXISTS users (
   country           TEXT,
   timezone          TEXT NOT NULL DEFAULT 'Africa/Cairo',
   friend_code       TEXT NOT NULL,
+  -- Password recovery without a mail provider: a code shown once at signup, stored only as a hash.
+  recovery_code_hash        TEXT,
+  recovery_code_issued_at   TEXT,
+  -- Access tokens issued before this instant stop working. Set when a password is recovered or
+  -- reset, so a recovery also ends whatever session the old password had.
+  tokens_valid_after        TEXT,
   is_suspended      INTEGER NOT NULL DEFAULT 0,
   created_at        TEXT NOT NULL,
   updated_at        TEXT NOT NULL

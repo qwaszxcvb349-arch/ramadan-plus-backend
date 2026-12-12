@@ -125,6 +125,42 @@ What happens to other people's data, decided here rather than by the database:
 The whole deletion is one transaction: if any part fails, nothing is deleted and the account is
 intact. A second call with the dead token returns `401`, never a 500.
 
+### GET /sync
+
+One call a second device makes on first launch so it lands where the first one is. Everything here
+is already stored server-side; the call is a read of it, not new state.
+
+```json
+{ "server_time": "2026-12-12T06:00:00.000Z", "me": User, "points": { "balance", "level" },
+  "settings": { } | null,
+  "quran": { "progress": { } | null, "bookmarks": [ "20 newest" ], "bookmarks_total": 42,
+             "khatma": { } | null },
+  "fajr_days": 7,
+  "daily": { "date": "2026-12-12", "items": [ "same shape as GET /daily/today" ] },
+  "rewards": { "badges": 3, "titles": 2, "frames": 1, "certificates": 1 },
+  "friends_changed": true, "cursor": "ISO" }
+```
+Bookmarks are paged here (20 newest plus a total); `GET /quran/bookmarks?cursor=` has the rest.
+
+### POST /auth/email/recover
+
+Password recovery without a mail provider. No transactional email service on this project can send
+to an arbitrary address without a verified domain, and a domain needs a card, so a reset link would
+be a button that does nothing. Instead the account gets a code at signup.
+
+- `POST /auth/email/register` → `201 { user, tokens, recovery_code: "ABCD-EFGH-JKMN" }`. That is the
+  only time the code is shown; the server keeps a SHA-256 hash, never the code.
+- `POST /auth/email/recover` `{ "email", "recovery_code", "password" }` → `200 { user, tokens,
+  recovery_code }`. Sets the new password, ends every existing session (access tokens included, so
+  a token already in someone's hands stops working), and returns a fresh code because the old one
+  is spent. A wrong code and an unknown email answer identically: `401 recovery_code_rejected`.
+- `POST /auth/email/recovery-code` (signed in) → `200 { recovery_code }`. `409` on an account that
+  signs in with Google, which has no password to recover.
+
+The code is 12 characters from an alphabet without I, L, O or U, so it cannot be misread off a
+screen. `POST /password/reset/request` and `/confirm` stay in place for the day a provider is
+wired; today they answer `202` and send nothing.
+
 ### POST /auth/google
 Android Google Sign-In: send the ID token from `GoogleSignInAccount.idToken`.
 
@@ -376,11 +412,23 @@ Permissions enforced server-side, all covered by tests:
   Limits: image 8 MB (`image/jpeg`, `image/png`, `image/webp`), voice 5 MB (`audio/m4a`, `audio/aac`, `audio/mpeg`, `audio/ogg`), sticker 1 MB (`image/webp`, `image/png`).
   Server verifies the real content type from magic bytes, not the client's header.
   → `201 Media { id, kind, mime_type, byte_size, width, height, duration_ms, url, created_at }`.
+- `DELETE /media/{media_id}` → `204`, owner only. Refused with `409` while a message points at it
+  (delete the message first), and it clears any profile or group avatar that referenced it in the
+  same transaction. This is the only way a person reclaims quota.
 - `GET /media/{media_id}` → `302` to a short-lived signed URL (5 min), or the bytes directly.
   Authorization: owner, a member of a conversation that contains a message referencing it, anyone
   signed in for a user avatar, or a member of the group for a group avatar. A removed group member
   loses the group avatar in the same request that removes them from the roster.
 - Media over the limit: `413`. Wrong type: `415`. Daily quota exceeded: `429`.
+  **Per-account quota**: 200 files and 20 MB in total, both freed by `DELETE /media/{id}`; over
+  either, an upload answers `413` with the number that was hit. The project has 1 GB of KV on the
+  free plan, so the cap is per person, not per request.
+  **A profile picture, in three calls** (no endpoint was missing):
+  1. `POST /media` with `kind=image` and the file → `201 { id, url, ... }`.
+  2. `PATCH /me { "avatar_media_id": "<id>" }` → the profile now carries `avatar_url`. A group
+     picture is the same call on `/groups/{id}` (admin or owner).
+  3. To change it, upload the new one and patch the id again, then `DELETE /media/{old_id}` to get
+     the quota back. `PATCH /me { "avatar_media_id": null }` clears it without deleting the file.
 
 ### Gifts
 

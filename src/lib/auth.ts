@@ -1,6 +1,6 @@
 import type { Context, MiddlewareHandler } from "hono";
 import type { Env } from "../env";
-import { errors, nowIso } from "./http";
+import { ApiError, errors, nowIso } from "./http";
 import { newCode, newId, randomToken } from "./ids";
 import { sha256Hex, signJwt, verifyJwt } from "./crypto";
 
@@ -184,6 +184,12 @@ export const requireAuth: MiddlewareHandler<{ Bindings: Env; Variables: { auth: 
   if (payload.exp * 1000 < Date.now()) throw errors.tokenExpired();
   const user = await getUserById(c.env, payload.sub);
   if (!user || user.is_suspended) throw errors.unauthorized("Account unavailable.");
+  // A password recovery ends every session, including the access tokens already handed out: a JWT
+  // carries no server-side state, so the account keeps the cut-off and this is where it is read.
+  const cutoff = (user as any).tokens_valid_after as string | null | undefined;
+  if (cutoff && payload.iat * 1000 < Date.parse(cutoff)) {
+    throw new ApiError("session_ended", 401, "This session ended when the password was changed. Sign in again.");
+  }
   c.set("auth", { user, deviceId: payload.did });
   // Read by the error mapper: a foreign key that fails after this point means the account was
   // deleted while the request was in flight, which is a 401 and not an unexpected error.

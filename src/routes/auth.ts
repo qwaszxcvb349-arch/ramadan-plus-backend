@@ -50,6 +50,29 @@ export function requireGoogleConfigured(c: any) {
   return id;
 }
 
+// ---- password recovery without a mail provider ---------------------------------------------
+
+/** Crockford's alphabet: no I, L, O or U, so a code read off a screen cannot be mistyped into another. */
+const RECOVERY_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/** 12 characters from 32 = 60 bits. Grouped 4-4-4 so it is readable and copyable. */
+function newRecoveryCode(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(12));
+  const chars = [...bytes].map((b) => RECOVERY_ALPHABET[b % RECOVERY_ALPHABET.length]!);
+  return `${chars.slice(0, 4).join("")}-${chars.slice(4, 8).join("")}-${chars.slice(8, 12).join("")}`;
+}
+
+const normalizeRecoveryCode = (raw: string) => raw.toUpperCase().replace(/[^0-9A-Z]/g, "");
+
+/** Stores a fresh code for this account and returns the one to show the person, once. */
+async function issueRecoveryCode(env: any, userId: string): Promise<string> {
+  const code = newRecoveryCode();
+  await env.DB.prepare(`UPDATE users SET recovery_code_hash = ?, recovery_code_issued_at = ? WHERE id = ?`)
+    .bind(await sha256Hex(normalizeRecoveryCode(code)), nowIso(), userId)
+    .run();
+  return code;
+}
+
 /**
  * Turns a refused Google token into the answer the app should show. An audience mismatch is the
  * one worth naming: the token is genuine, it just belongs to another app, and that is a
@@ -138,7 +161,10 @@ authRoutes.post("/email/register", async (c) => {
   });
   const deviceId = await upsertDevice(c.env, user.id, body.device_id, body.device_name, body.platform);
   const tokens = await issueTokens(c.env, user.id, deviceId);
-  return c.json({ user: await serializeMe(c, c.env, user), tokens }, 201);
+  // The one time this code is ever shown. There is no mail provider to send a reset link through,
+  // so the person has to keep this; the app is expected to put it in front of them and say so.
+  const recoveryCode = await issueRecoveryCode(c.env, user.id);
+  return c.json({ user: await serializeMe(c, c.env, user), tokens, recovery_code: recoveryCode }, 201);
 });
 
 authRoutes.post("/email/login", async (c) => {
@@ -235,8 +261,67 @@ authRoutes.post("/password/reset/confirm", async (c) => {
       .bind(newHash, salt, nowIso(), row.user_id),
     c.env.DB.prepare(`UPDATE password_resets SET used_at = ? WHERE token_hash = ?`).bind(nowIso(), hash),
     c.env.DB.prepare(`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`).bind(nowIso(), row.user_id),
+    c.env.DB.prepare(`UPDATE users SET tokens_valid_after = ? WHERE id = ?`).bind(nowIso(), row.user_id),
   ]);
   return c.json({});
+});
+
+/**
+ * Set a new password with the recovery code shown at signup.
+ *
+ * Deliberately not a reset link: no mail provider on this project can send to an arbitrary address
+ * without a verified domain, so a link would be a button that does nothing. The code is single use
+ * and a fresh one comes back in the answer, so recovering does not leave the account with no way
+ * back in the next time.
+ */
+authRoutes.post("/email/recover", async (c) => {
+  await enforceRateLimit(c.env, "auth", clientIp(c), 5, 60);
+  const body = await parseJson(
+    c,
+    z.object({ email: emailSchema, recovery_code: z.string().min(8).max(40), password: passwordSchema }),
+  );
+  const user = await c.env.DB.prepare(`SELECT id, recovery_code_hash FROM users WHERE email = ? AND account_type = 'email'`)
+    .bind(body.email)
+    .first<{ id: string; recovery_code_hash: string | null }>();
+  const attempted = await sha256Hex(normalizeRecoveryCode(body.recovery_code));
+  // The comparison runs whether or not the account exists, so the answer does not say which
+  // emails are registered.
+  const matches = Boolean(user?.recovery_code_hash) && user!.recovery_code_hash === attempted;
+  if (!user || !matches) {
+    throw new ApiError(
+      "recovery_code_rejected",
+      401,
+      "That recovery code is not right for this account. It is the code shown once when the account was created.",
+    );
+  }
+  const iterations = Number(c.env.PBKDF2_ITERATIONS ?? 100000);
+  const { hash, salt } = await hashPassword(body.password, iterations);
+  await c.env.DB.batch([
+    c.env.DB.prepare(`UPDATE users SET password_hash = ?, password_salt = ?, updated_at = ? WHERE id = ?`)
+      .bind(hash, salt, nowIso(), user.id),
+    // Whoever had the old password is signed out, access tokens included: a recovery is often a
+    // response to a compromise, and a refresh token is not the only thing that opens the account.
+    c.env.DB.prepare(`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`).bind(
+      nowIso(),
+      user.id,
+    ),
+    c.env.DB.prepare(`UPDATE users SET tokens_valid_after = ? WHERE id = ?`).bind(nowIso(), user.id),
+  ]);
+  const recoveryCode = await issueRecoveryCode(c.env, user.id);
+  const fresh = await c.env.DB.prepare(`SELECT * FROM users WHERE id = ?`).bind(user.id).first<any>();
+  const deviceId = await upsertDevice(c.env, user.id, `recover-${randomToken(6)}`, "recovery", "android");
+  const tokens = await issueTokens(c.env, user.id, deviceId);
+  return c.json({ user: await serializeMe(c, c.env, fresh), tokens, recovery_code: recoveryCode });
+});
+
+/** A new code for the signed-in email account, replacing the old one. */
+authRoutes.post("/email/recovery-code", requireAuth, async (c) => {
+  const { user } = auth(c);
+  await enforceRateLimit(c.env, "recovery-code", user.id, 5, 3600);
+  if (user.account_type !== "email") {
+    throw errors.conflict("Only email accounts use a recovery code. This account signs in with Google.");
+  }
+  return c.json({ recovery_code: await issueRecoveryCode(c.env, user.id) });
 });
 
 authRoutes.get("/devices", requireAuth, async (c) => {
