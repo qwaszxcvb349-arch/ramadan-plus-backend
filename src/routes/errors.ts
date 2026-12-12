@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import type { App } from "../types";
+import type { Env } from "../env";
 import { getUserById } from "../lib/auth";
 import { sha256Hex, verifyJwt } from "../lib/crypto";
 import { errors, nowIso } from "../lib/http";
@@ -335,6 +336,35 @@ errorRoutes.post("/errors", async (c) => {
     202,
   );
 });
+
+/**
+ * Keep 30 days of the error log, but never delete the last row of a failure that is still happening.
+ *
+ * The rows that matter are the ones still arriving: a bug that has been failing every day for two
+ * months is the one worth having, and a plain "older than 30 days" delete would take its oldest
+ * evidence while leaving a signature the app no longer sends. So an old row goes only when a newer
+ * row with the same `kind` and `message` exists. That leaves exactly one row per signature, forever,
+ * and prunes the rest.
+ *
+ * Runs from the scheduled handler; returns how many rows went, so the number is logged rather than
+ * assumed.
+ */
+export async function purgeOldClientErrors(env: Env, days = 30): Promise<number> {
+  const cutoff = new Date(Date.now() - days * 86_400_000).toISOString();
+  const result = await env.DB.prepare(
+    `DELETE FROM client_errors
+      WHERE received_at < ?1
+        AND EXISTS (
+          SELECT 1 FROM client_errors newer
+           WHERE newer.kind = client_errors.kind
+             AND COALESCE(newer.message, '') = COALESCE(client_errors.message, '')
+             AND newer.received_at > client_errors.received_at
+        )`,
+  )
+    .bind(cutoff)
+    .run();
+  return result.meta?.changes ?? 0;
+}
 
 /**
  * Reading them back, for the developer side only, with the same service token the self-heal routes

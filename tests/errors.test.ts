@@ -212,3 +212,36 @@ describe("the app's error log", () => {
     expect(refused.status).toBe(401);
   });
 });
+
+describe("the 30-day retention", () => {
+  const insert = async (clientId: string, kind: string, message: string, daysAgo: number) => {
+    const at = new Date(Date.now() - daysAgo * 86_400_000).toISOString();
+    await db()
+      .prepare(
+        `INSERT INTO client_errors (id, user_id, client_id, dedupe_key, kind, message, occurrence_count, received_at)
+         VALUES (?, NULL, ?, ?, ?, ?, 1, ?)`,
+      )
+      .bind(`id-${clientId}`, clientId, `key-${clientId}`, kind, message, at)
+      .run();
+  };
+
+  it("deletes an old row only when a newer row of the same failure exists, and reports the count", async () => {
+    const { purgeOldClientErrors } = await import("../src/routes/errors");
+    // Still failing: an old row and a recent one. The old one goes, the recent one stays.
+    await insert("recurring-old", "crash", "still happening", 40);
+    await insert("recurring-new", "crash", "still happening", 2);
+    // Gone quiet: one old row, nothing since. It is the last evidence, so it stays.
+    await insert("quiet-old", "network", "gone quiet", 40);
+    // Fresh, nothing to do.
+    await insert("fresh", "playback", "fresh", 1);
+
+    const purged = await purgeOldClientErrors(env as any, 30);
+    expect(purged).toBe(1);
+
+    const left = await db()
+      .prepare(`SELECT client_id FROM client_errors WHERE client_id LIKE 'recurring-%' OR client_id LIKE 'quiet-%' OR client_id = 'fresh'`)
+      .all<any>();
+    const ids = (left.results ?? []).map((row) => row.client_id).sort();
+    expect(ids).toEqual(["fresh", "quiet-old", "recurring-new"]);
+  });
+});

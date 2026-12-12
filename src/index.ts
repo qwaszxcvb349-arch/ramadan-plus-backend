@@ -18,7 +18,7 @@ import assistantRoutes from "./routes/assistant";
 import referenceRoutes from "./routes/references";
 import selfHealRoutes from "./routes/selfheal";
 import statusRoutes from "./routes/statuses";
-import errorRoutes from "./routes/errors";
+import errorRoutes, { purgeOldClientErrors } from "./routes/errors";
 import { purgeExpiredStatuses } from "./routes/statuses";
 import { getPointsSummary } from "./domain/points";
 import { DEED_BY_ID } from "./domain/deeds";
@@ -167,5 +167,8 @@ export default {
   async scheduled(_event: ScheduledController, env: Env, _ctx: ExecutionContext) {
     const purged = await purgeExpiredStatuses(env);
     console.log(JSON.stringify({ event: "statuses_purged", purged }));
+    // Thirty days of the app's error log, minus the last row of any failure still recurring.
+    const errorsPurged = await purgeOldClientErrors(env, 30);
+    console.log(JSON.stringify({ event: "client_errors_purged", purged: errorsPurged }));
   },
 };
