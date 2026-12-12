@@ -32,6 +32,33 @@ async function send(token: string, conversationId: string, text: string) {
   });
 }
 
+describe("a friendship is one row for the pair", () => {
+  it("lists each person in the other's friends, whichever id sorts first", async () => {
+    const a = await newUser("أ");
+    const b = await newUser("ب");
+    await befriend(a, b);
+
+    // friends holds the pair once, in id order (CHECK user_id < friend_id), so a read that only
+    // looks at one column finds the friendship for one of the two people and not the other.
+    const rows = await env.DB.prepare(`SELECT user_id, friend_id FROM friends`).all<{ user_id: string; friend_id: string }>();
+    const pair = (rows.results ?? []).filter(
+      (row) => (row.user_id === a.id && row.friend_id === b.id) || (row.user_id === b.id && row.friend_id === a.id),
+    );
+    expect(pair).toHaveLength(1);
+
+    for (const [me, other] of [
+      [a, b],
+      [b, a],
+    ] as const) {
+      const list = await api("/friends", { token: me.token });
+      expect(list.status).toBe(200);
+      expect(list.body.items.map((item: any) => item.id)).toContain(other.id);
+      const profile = await api("/me", { token: me.token });
+      expect(profile.body.counters.friends).toBe(1);
+    }
+  });
+});
+
 describe("deleting an account", () => {
   it("deletes the person, keeps the friend's thread and tombstones only their own words", async () => {
     const a = await newUser("أحمد");

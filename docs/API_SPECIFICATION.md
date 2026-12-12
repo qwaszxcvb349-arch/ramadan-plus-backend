@@ -298,9 +298,34 @@ user may add, and no endpoint exposes it in v1.
 - `POST /blocks` `{ "user_id": "..." }` → `201`; `DELETE /blocks/{user_id}` → `204`; `GET /blocks` → list.
   Blocking removes friendship, pending requests, and hides both users' statuses and messages.
 - `POST /reports` → `{ "target_user_id", "target_type": "user"|"message"|"group"|"status", "target_id", "reason": "abuse"|"spam"|"harassment"|"other", "note" }` → `201 { "report_id": "..." }`.
-- `POST /statuses` `{ "type": "text"|"quran_position"|"achievement", "body", "metadata", "expires_in_hours": 24 }` → `201 Status`.
-- `GET /statuses/friends` → non-expired statuses of accepted friends only.
-- `DELETE /statuses/{status_id}` → `204` (own only).
+### Statuses (24 hours)
+
+A status is one line of text or one picture that stops existing 24 hours after it is posted.
+Visibility is friends only, and a block wins over a friendship in both directions.
+
+- `POST /media` with `purpose=status` first, for an image status: the bytes are stored with a
+  24-hour expiry and the response carries `expires_at`. A file uploaded without `purpose=status`
+  cannot be posted as a status (`400`).
+- `POST /statuses` `{ "kind": "text", "body": "..." }` (max 700 chars) or
+  `{ "kind": "image", "media_id": "..." }` → `201 Status`.
+  `400 validation_error` when a text status has no body or an image status has no `media_id`.
+- `GET /statuses` → `{ "items": [ { "user": PublicUser, "statuses": [Status], "unseen_count": 2,
+  "latest_at": "..." } ], "next_cursor": null }`. My own statuses come first, then whoever posted
+  most recently. `unseen_count` counts a friend's statuses I have not marked seen; my own are
+  never counted.
+- `GET /statuses/{user_id}` → `{ "user": PublicUser, "items": [Status] }`, oldest first. Friends or
+  myself only: `404` for a stranger, and `404` when either of us has blocked the other.
+- `POST /statuses/{status_id}/seen` → `204`. Idempotent; a second call changes nothing. Looking at
+  my own status is allowed and does not count me as a viewer.
+- `DELETE /statuses/{status_id}` → `204` (own only, `404` otherwise). Deletes the row and, for an
+  image status, the file behind it, freeing the quota immediately.
+
+`Status` = `{ id, user_id, kind: "text"|"image", body, media_id, media_url, created_at, expires_at,
+seen, seen_count }`. `expires_at` is always `created_at + 24h`, written on the row at creation.
+
+Expiry is a comparison on every read, so a status disappears on time even if the cleanup never
+runs. A daily cron (`0 3 * * *`) deletes expired rows and their media rows; the bytes themselves
+are already gone because KV holds them with a 24-hour TTL.
 
 ---
 
@@ -408,10 +433,13 @@ Permissions enforced server-side, all covered by tests:
 
 ### Media
 
-- `POST /media` — `multipart/form-data` with `file`, plus `kind=image|voice|sticker`.
+- `POST /media` — `multipart/form-data` with `file`, plus `kind=image|voice|sticker`, and
+  optionally `purpose=message|status` (default `message`). `purpose=status` gives the file a
+  24-hour life and returns `expires_at`; that is the only kind of file a status can be built on.
   Limits: image 8 MB (`image/jpeg`, `image/png`, `image/webp`), voice 5 MB (`audio/m4a`, `audio/aac`, `audio/mpeg`, `audio/ogg`), sticker 1 MB (`image/webp`, `image/png`).
   Server verifies the real content type from magic bytes, not the client's header.
-  → `201 Media { id, kind, mime_type, byte_size, width, height, duration_ms, url, created_at }`.
+  → `201 Media { id, kind, mime_type, byte_size, width, height, duration_ms, url, created_at, expires_at }`
+  (`expires_at` is `null` unless the upload carried `purpose=status`).
 - `DELETE /media/{media_id}` → `204`, owner only. Refused with `409` while a message points at it
   (delete the message first), and it clears any profile or group avatar that referenced it in the
   same transaction. This is the only way a person reclaims quota.

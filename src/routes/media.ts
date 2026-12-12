@@ -10,6 +10,9 @@ import { deleteMedia, getMedia, putMedia } from "../lib/storage";
 
 const mediaRoutes = new Hono<App>();
 
+/** A status lives 24 hours; the file behind it lives exactly as long. */
+export const STATUS_TTL_SECONDS = 24 * 60 * 60;
+
 const ALLOWED: Record<string, { mime: string[]; limitKey: string }> = {
   image: { mime: ["image/jpeg", "image/png", "image/webp"], limitKey: "MEDIA_MAX_IMAGE_BYTES" },
   voice: { mime: ["audio/mp4", "audio/m4a", "audio/aac", "audio/mpeg", "audio/ogg"], limitKey: "MEDIA_MAX_VOICE_BYTES" },
@@ -46,6 +49,12 @@ mediaRoutes.post("/media", requireAuth, async (c) => {
     throw errors.validation({ body: "Expected multipart/form-data." });
   }
   const kind = String(form.get("kind") ?? "");
+  // `purpose=status` means this file belongs to a status: it is written with a 24-hour TTL and the
+  // row records when it goes, so it cannot later be attached to a message that would outlive it.
+  const purpose = String(form.get("purpose") ?? "message");
+  if (!["message", "status"].includes(purpose)) {
+    throw errors.validation({ purpose: "purpose must be message or status." });
+  }
   const rule = ALLOWED[kind];
   if (!rule) throw errors.validation({ kind: "kind must be image, voice or sticker." });
   const raw = form.get("file");
@@ -85,12 +94,13 @@ mediaRoutes.post("/media", requireAuth, async (c) => {
 
   const id = newId();
   const key = `media/${user.id}/${id}`;
-  await putMedia(c.env, key, bytes, mime);
   const now = new Date().toISOString();
+  const expiresAt = purpose === "status" ? new Date(Date.now() + STATUS_TTL_SECONDS * 1000).toISOString() : null;
+  await putMedia(c.env, key, bytes, mime, purpose === "status" ? STATUS_TTL_SECONDS : undefined);
   await c.env.DB.prepare(
-    `INSERT INTO media (id, owner_id, kind, mime_type, byte_size, r2_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO media (id, owner_id, kind, mime_type, byte_size, r2_key, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
   )
-    .bind(id, user.id, kind, mime, bytes.byteLength, key, now)
+    .bind(id, user.id, kind, mime, bytes.byteLength, key, now, expiresAt)
     .run();
 
   return c.json(
@@ -104,6 +114,7 @@ mediaRoutes.post("/media", requireAuth, async (c) => {
       duration_ms: null,
       url: mediaUrl(c, id),
       created_at: now,
+      expires_at: expiresAt,
     },
     201,
   );

@@ -136,17 +136,6 @@ CREATE TABLE IF NOT EXISTS reports (
   created_at     TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS statuses (
-  id         TEXT PRIMARY KEY,
-  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  type       TEXT NOT NULL,
-  body       TEXT,
-  metadata   TEXT,
-  expires_at TEXT NOT NULL,
-  created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS ix_statuses_user ON statuses(user_id, created_at DESC);
-
 CREATE TABLE IF NOT EXISTS groups (
   id            TEXT PRIMARY KEY,
   name          TEXT NOT NULL,
@@ -253,6 +242,26 @@ CREATE TABLE IF NOT EXISTS conversation_members (
 );
 CREATE INDEX IF NOT EXISTS ix_conversation_members_user ON conversation_members(user_id);
 
+CREATE TABLE IF NOT EXISTS statuses (
+  id         TEXT PRIMARY KEY,
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind       TEXT NOT NULL CHECK (kind IN ('text','image')),
+  body       TEXT,
+  media_id   TEXT REFERENCES media(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL,
+  -- Always created_at + 24 hours, written down rather than recomputed, so a read is one comparison.
+  expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_statuses_live ON statuses(expires_at);
+CREATE INDEX IF NOT EXISTS ix_statuses_user ON statuses(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS status_views (
+  status_id TEXT NOT NULL REFERENCES statuses(id) ON DELETE CASCADE,
+  viewer_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  seen_at   TEXT NOT NULL,
+  PRIMARY KEY (status_id, viewer_id)
+);
+
 CREATE TABLE IF NOT EXISTS media (
   id          TEXT PRIMARY KEY,
   owner_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -264,6 +273,8 @@ CREATE TABLE IF NOT EXISTS media (
   duration_ms INTEGER,
   r2_key      TEXT NOT NULL,
   sha256      TEXT,
+  -- Set for a status upload: the moment its bytes disappear from KV.
+  expires_at  TEXT,
   created_at  TEXT NOT NULL
 );
 

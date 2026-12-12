@@ -51,3 +51,8 @@ MEDIA_MAX_STICKER_BYTES = "1048576"
 
 [observability]
 enabled = true
+
+# The daily status cleanup. Free plan: cron triggers cost nothing, and one run a day is all the
+# 24-hour life needs, because expiry itself is a comparison on every read.
+[triggers]
+crons = ["0 3 * * *"]

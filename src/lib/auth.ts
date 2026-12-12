@@ -250,7 +250,7 @@ export async function serializeMe(c: Context, env: Env, user: UserRow) {
   const settings = await env.DB.prepare(`SELECT * FROM user_settings WHERE user_id = ?`).bind(user.id).first<any>();
   const points = await env.DB.prepare(`SELECT balance FROM point_accounts WHERE user_id = ?`).bind(user.id).first<{ balance: number }>();
   const counters = await env.DB.prepare(
-    `SELECT (SELECT COUNT(*) FROM friends WHERE user_id = ?1) AS friends,
+    `SELECT (SELECT COUNT(*) FROM friends WHERE user_id = ?1 OR friend_id = ?1) AS friends,
             (SELECT COUNT(*) FROM fajr_records WHERE user_id = ?1) AS fajr_days,
             (SELECT COUNT(*) FROM user_badges WHERE user_id = ?1) AS badges_count,
             (SELECT COUNT(*) FROM quran_bookmarks WHERE user_id = ?1) AS bookmarks`,

@@ -181,9 +181,15 @@ social.post("/friends/requests/:id/decline", requireAuth, async (c) => {
 social.get("/friends", requireAuth, async (c) => {
   const { user } = auth(c);
   const rows = await c.env.DB.prepare(
-    `SELECT f.friend_id, f.created_at FROM friends f
-       JOIN users u ON u.id = f.friend_id
-      WHERE f.user_id = ? AND u.is_suspended = 0
+    // A friendship is one row holding the pair in id order (friends has CHECK user_id < friend_id),
+    // so the other person is whichever column is not me.
+    `SELECT CASE WHEN f.user_id = ?1 THEN f.friend_id ELSE f.user_id END AS friend_id, f.created_at
+       FROM friends f
+      WHERE (f.user_id = ?1 OR f.friend_id = ?1)
+        AND NOT EXISTS (
+          SELECT 1 FROM users u
+           WHERE u.id = CASE WHEN f.user_id = ?1 THEN f.friend_id ELSE f.user_id END AND u.is_suspended = 1
+        )
       ORDER BY f.created_at DESC LIMIT 200`,
   )
     .bind(user.id)
@@ -266,66 +272,6 @@ social.post("/reports", requireAuth, async (c) => {
     .bind(id, user.id, body.target_user_id, body.target_type, body.target_id ?? null, body.reason, body.note ?? null, nowIso())
     .run();
   return c.json({ report_id: id }, 201);
-});
-
-// ---- statuses --------------------------------------------------------------
-
-social.post("/statuses", requireAuth, async (c) => {
-  const { user } = auth(c);
-  await enforceRateLimit(c.env, "statuses", user.id, 20, 86400);
-  const body = await parseJson(
-    c,
-    z.object({
-      type: z.enum(["text", "quran_position", "achievement"]),
-      body: z.string().max(300).optional(),
-      metadata: z.record(z.any()).optional(),
-      expires_in_hours: z.number().min(1).max(72).optional(),
-    }),
-  );
-  const id = newId();
-  const now = nowIso();
-  const expires = new Date(Date.now() + (body.expires_in_hours ?? 24) * 3600 * 1000).toISOString();
-  await c.env.DB.prepare(
-    `INSERT INTO statuses (id, user_id, type, body, metadata, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-  )
-    .bind(id, user.id, body.type, body.body ?? null, JSON.stringify(body.metadata ?? {}), expires, now)
-    .run();
-  return c.json({ id, type: body.type, body: body.body ?? null, metadata: body.metadata ?? {}, expires_at: expires, created_at: now }, 201);
-});
-
-social.get("/statuses/friends", requireAuth, async (c) => {
-  const { user } = auth(c);
-  const rows = await c.env.DB.prepare(
-    `SELECT s.* FROM statuses s
-       JOIN friends f ON f.friend_id = s.user_id AND f.user_id = ?1
-       JOIN user_settings us ON us.user_id = s.user_id
-      WHERE s.expires_at > ?2 AND us.status_visibility = 'friends'
-      ORDER BY s.created_at DESC LIMIT 100`,
-  )
-    .bind(user.id, nowIso())
-    .all<any>();
-  const items = [];
-  for (const row of rows.results) {
-    items.push({
-      id: row.id,
-      user: await publicUser(c, c.env, row.user_id),
-      type: row.type,
-      body: row.body,
-      metadata: JSON.parse(row.metadata ?? "{}"),
-      expires_at: row.expires_at,
-      created_at: row.created_at,
-    });
-  }
-  return c.json({ items, next_cursor: null });
-});
-
-social.delete("/statuses/:id", requireAuth, async (c) => {
-  const { user } = auth(c);
-  const result = await c.env.DB.prepare(`DELETE FROM statuses WHERE id = ? AND user_id = ?`)
-    .bind(c.req.param("id"), user.id)
-    .run();
-  if ((result.meta?.changes ?? 0) === 0) throw errors.notFound();
-  return c.body(null, 204);
 });
 
 export default social;

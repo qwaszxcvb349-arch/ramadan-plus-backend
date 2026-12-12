@@ -7,12 +7,25 @@ import type { Env } from "../env";
  *
  * KV limits worth knowing: 25 MB per value, 1 GB free storage, 1,000 writes per day.
  */
-export async function putMedia(env: Env, key: string, bytes: Uint8Array, mime: string): Promise<void> {
+export async function putMedia(
+  env: Env,
+  key: string,
+  bytes: Uint8Array,
+  mime: string,
+  /** Seconds after which the object is gone. Used for status media, which lives 24 hours. */
+  ttlSeconds?: number,
+): Promise<void> {
   if (env.MEDIA) {
-    await env.MEDIA.put(key, bytes, { httpMetadata: { contentType: mime } });
+    await env.MEDIA.put(key, bytes, {
+      httpMetadata: { contentType: mime },
+      ...(ttlSeconds ? { customMetadata: { ttl: String(ttlSeconds) } } : {}),
+    });
     return;
   }
-  await env.MEDIA_KV.put(key, bytes, { metadata: { mime } });
+  await env.MEDIA_KV.put(key, bytes, {
+    metadata: { mime },
+    ...(ttlSeconds ? { expirationTtl: ttlSeconds } : {}),
+  });
 }
 
 export async function getMedia(env: Env, key: string, mime: string): Promise<Response | null> {

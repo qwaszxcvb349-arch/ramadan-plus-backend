@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import type { App } from "./types";
+import type { Env } from "./env";
 import { errorResponse, errors } from "./lib/http";
 import { auth, requireAuth, serializeMe } from "./lib/auth";
 import { verifyJwt } from "./lib/crypto";
@@ -16,6 +17,8 @@ import notificationRoutes from "./routes/notifications";
 import assistantRoutes from "./routes/assistant";
 import referenceRoutes from "./routes/references";
 import selfHealRoutes from "./routes/selfheal";
+import statusRoutes from "./routes/statuses";
+import { purgeExpiredStatuses } from "./routes/statuses";
 import { getPointsSummary } from "./domain/points";
 import { DEED_BY_ID } from "./domain/deeds";
 import { ensureAssignments } from "./routes/worship";
@@ -56,6 +59,7 @@ app.route("/v1", notificationRoutes);
 app.route("/v1", assistantRoutes);
 app.route("/v1", referenceRoutes);
 app.route("/v1", selfHealRoutes);
+app.route("/v1", statusRoutes);
 
 /**
  * Everything a second device needs to look like the first one, in one call.
@@ -151,4 +155,15 @@ app.get("/v1/ws", async (c) => {
 
 app.notFound((c) => c.json({ error: { code: "not_found", message: "No such endpoint." } }, 404));
 
-export default app;
+export default {
+  fetch: app.fetch,
+  /**
+   * The daily cleanup. A status expires by comparison on every read, so this is not what makes it
+   * disappear; it is what stops expired rows and their media rows from accumulating forever. The
+   * bytes are already gone: an image status is written to KV with a 24-hour expirationTtl.
+   */
+  async scheduled(_event: ScheduledController, env: Env, _ctx: ExecutionContext) {
+    const purged = await purgeExpiredStatuses(env);
+    console.log(JSON.stringify({ event: "statuses_purged", purged }));
+  },
+};
