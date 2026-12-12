@@ -329,6 +329,34 @@ are already gone because KV holds them with a 24-hour TTL.
 
 ---
 
+### The app's error log
+
+The app keeps a bounded queue of its own errors on the phone and posts it here. The route is
+deliberately forgiving about shape, because the report worth having most is the one from before
+sign-in.
+
+- `POST /errors` — no authentication required; a bearer token is used when it is present and valid
+  to attach the account, and an expired one does not refuse the row.
+  Body: a bare array of rows, `{ "items": [ ... ] }`, or one row on its own.
+  A row: `{ "client_id", "kind": "crash"|"playback"|"network"|"other", "message", "detail",
+  "app_version", "platform", "device", "client_ts" }`. Unknown fields are kept with the row.
+  → `202 { "accepted": 1, "duplicates": 0, "dropped": 0, "ids": ["<client_id>", ...] }`
+  `ids` echoes every client row id the server has taken (new or already stored), which is what lets
+  the queue drop exactly what landed and keep the rest. A row with neither a message nor a detail is
+  not stored. Past the daily cap the answer is still `202` with `"reason": "daily_cap"` and nothing
+  stored, so the phone keeps its rows instead of losing them.
+  Limits: 200 rows and 128 KB a request, 30 requests an hour per address, 5,000 rows a day in total.
+  A retry of the same `client_id` from the same account stores nothing twice.
+- `GET /errors?limit=&kind=&since=` → `{ items, by_kind, limit }`, newest first. Developer side only:
+  it needs the self-heal service token (`SELF_HEAL_TOKEN`), and no app holds it.
+
+### A database over its budget
+
+When D1 refuses a query because it is momentarily over its ten-second resource budget, the answer is
+`503` with `{ "error": { "code": "database_busy", "retry_after_seconds": 2, "retryable": true } }`
+and a `Retry-After: 2` header, never a `500`. Proven at 800 and 1,200 simultaneous connections; see
+`docs/TEST_REPORT.md`. The client should back off and retry, not show an error.
+
 ## 5. Groups
 
 - `POST /groups` `{ "name", "description"?, "avatar_media_id"?, "visibility": "private" }` → `201 Group` (creator is `owner`; a `join_code` and the group conversation are created).

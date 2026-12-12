@@ -2,7 +2,7 @@
 
 Command: `npm test` (vitest with `@cloudflare/vitest-pool-workers`).
 Runtime: the real Workers runtime (workerd) with a real D1 database. Not mocks, not Node.
-Result at the time of writing: **170 passed, 0 failed** (18 files).
+Result at the time of writing: **179 passed, 0 failed** (19 files).
 
 | file | covers |
 |---|---|
@@ -127,3 +127,38 @@ Note: storage isolation is off in `vitest.config.ts` because a Durable Object so
     text status remains.
 - Not proven live: the cron itself. The deploy reports `schedule: 0 3 * * *`, and the purge it runs
   is covered by tests, but no scheduled run has fired yet; the first is 03:00 UTC on 2026-12-13.
+
+## The error log and the concurrency ceiling, deployed 2026-12-12 (version 571aa0b8)
+
+- `npx vitest run` -> 19 files, 179 tests, green; `npx tsc --noEmit` clean. New: `tests/errors.test.ts`
+  (7) for the error route, plus two in `tests/security.test.ts` for the overload guard.
+- Migration `0013_client_errors.sql` applied to the live D1 database (table plus three indexes),
+  verified afterwards by reading `sqlite_master` in the console.
+- `POST /v1/errors` live, 8 checks: one report accepted with its id echoed, the same row again is a
+  duplicate and still echoed, an array of two and `{items:[...]}` both accepted, bad JSON 400, a row
+  with no message stores nothing, and `GET /v1/errors` without the service token is 401 (so the route
+  is deployed and closed). The GET path was not exercised with the real service token: its value is
+  not in this agent's hands.
+
+### Where the 500s at high concurrency came from, and what fixed them
+
+- Reproduced from one machine against the live service: `GET /v1/me` at 800 simultaneous connections
+  gave 500s in seven of nine rounds (307 to 730 of 800 per round), every one of them this service's
+  own envelope `{"error":{"code":"internal",...}}`.
+- The worker's log during the burst (`wrangler tail`) carries, on the failing requests,
+  `unhandled D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.`
+  That is D1's per-database resource budget, not the edge, not the isolate and not the caller's
+  sockets: the same 800 connections against a route with no database work are all clean, and a
+  `curl --http2` run with 400 parallel transfers multiplexed over a few connections is clean too.
+- Fix, in three parts: that message now answers `503` with `code: database_busy`,
+  `retry_after_seconds: 2`, `retryable: true` and a `Retry-After: 2` header; one jittered retry
+  (60-200 ms) is made where a rejection is cheapest to absorb, the account lookup every authenticated
+  request starts with and the two reads `/me` makes, and only for this error; and `/me` makes one
+  query fewer, with the points balance riding along with the counters.
+- After the fix, the same load: six rounds at 800 concurrent gave 800/800 clean in five rounds and one
+  round of 666 clean with 134 `503` and **zero 500s**; four rounds at 1,200 concurrent gave 1,200
+  clean in one and 155-307 `503` in the other three, again **zero 500s**.
+- What this does not do: it does not raise D1's ceiling. A crowd beyond the database's ten-second
+  budget gets a truthful 503 to retry instead of a lie about a server bug, and the retry absorbs the
+  tail. Raising the ceiling means fewer queries per request or a paid D1, and the free tier is the
+  project's rule.
