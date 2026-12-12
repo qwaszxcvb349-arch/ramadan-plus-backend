@@ -260,6 +260,9 @@ CREATE TABLE IF NOT EXISTS client_errors (
   user_id     TEXT REFERENCES users(id) ON DELETE CASCADE,
   client_id   TEXT,
   dedupe_key  TEXT,
+  install_id  TEXT,
+  client_name TEXT,
+  occurrence_count INTEGER NOT NULL DEFAULT 1,
   kind        TEXT NOT NULL,
   message     TEXT,
   detail      TEXT,
@@ -274,6 +277,7 @@ CREATE TABLE IF NOT EXISTS client_errors (
 CREATE UNIQUE INDEX IF NOT EXISTS ux_client_errors_dedupe ON client_errors(dedupe_key);
 CREATE INDEX IF NOT EXISTS ix_client_errors_received ON client_errors(received_at DESC);
 CREATE INDEX IF NOT EXISTS ix_client_errors_kind ON client_errors(kind, received_at DESC);
+CREATE INDEX IF NOT EXISTS ix_client_errors_install ON client_errors(install_id, received_at DESC);
 
 CREATE TABLE IF NOT EXISTS status_views (
   status_id TEXT NOT NULL REFERENCES statuses(id) ON DELETE CASCADE,

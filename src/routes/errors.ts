@@ -10,23 +10,34 @@ import { enforceRateLimit } from "../lib/ratelimit";
 /**
  * The app's error log.
  *
- * The phone keeps a bounded queue (capped, repeats collapsed, credentials redacted, query strings
- * dropped) and posts it here. This route is deliberately forgiving about the shape, because the
- * only thing worse than an error nobody stored is a phone that cannot hand one over:
+ * The phone keeps a bounded queue of its own failures and posts it here. The shape the app actually
+ * sends is the one this route is built around:
  *
- * - it takes a bare array, `{ "items": [...] }`, or one row on its own;
- * - it reads the field names the client uses and a few obvious synonyms, and keeps the whole body
- *   it was given in `raw`, so a field added later is stored before this route knows about it;
- * - it answers 202 with the client row ids it has taken, which is what lets the queue drop exactly
- *   what landed and keep the rest.
+ *   { "client": "ramadan-plus-android", "install": "<uuid>", "device": "android 14 · ...",
+ *     "events": [ { "at": 1765572000000, "kind": "playback", "message": "…", "count": 3,
+ *                   "detail": "surah=2 ayah=255 …" } ] }
  *
- * It is open by design: the error worth having most is the one before sign-in. A bearer token is
- * used when it is there and valid, to attach the account, and never required.
+ * and two things about it decide the contract:
  *
- * What keeps that from being a hole in the free tier's write budget: 200 rows a request, 128 KB a
- * request, 30 requests an hour per address, and a hard 5,000 rows a day across the whole table. Past
- * the daily cap the route still answers 202 and simply stores nothing, so the phone keeps its rows
- * and tries again later instead of losing them or showing the person an error about an error.
+ * - `count` is the app's collapse of repeats inside ten minutes. It is the only record of how often
+ *   something actually failed, so it is stored, not folded into the text.
+ * - an event carries no id. The app's own identity for a row is `kind + "|" + message`, which is
+ *   unique inside its queue because repeats collapse. That is the key it gets back, so it can drop
+ *   exactly the rows the server has and keep the rest.
+ *
+ * The route still takes a bare array, `{ "items": [...] }` or one row on its own, because those were
+ * the first shapes written for it and a phone in the field may be running an older build.
+ *
+ * It is open by design: the error worth having most is the one from before sign-in. A bearer token
+ * is used when it is there and valid, to attach the account, and never required.
+ *
+ * What keeps that from being a hole in the free tier's write budget: 200 rows and 128 KB a request,
+ * 30 requests an hour per address, and a hard 5,000 rows a day across the table. Past the daily cap
+ * the route still answers 202 and stores nothing, so the phone keeps its rows and tries again later.
+ *
+ * A retry of the same event stores nothing twice: the dedupe key is the install, the signature and
+ * the event's own timestamp. A later recurrence has a later timestamp, so it becomes its own row and
+ * the history stays.
  */
 
 const errorRoutes = new Hono<App>();
@@ -40,7 +51,10 @@ const SHORT_LIMIT = 120;
 const RAW_LIMIT = 4_000;
 const KINDS = new Set(["crash", "playback", "network", "other"]);
 
-interface IncomingRow {
+interface PreparedRow {
+  /** The row exactly as the client sent it, so a field this route does not know is still kept. */
+  raw: string;
+  client_id: string | null;
   kind: string;
   message: string | null;
   detail: string | null;
@@ -48,15 +62,27 @@ interface IncomingRow {
   platform: string | null;
   device: string | null;
   client_ts: string | null;
-  client_id: string | null;
+  /** The value to echo back for this row, in the client's own terms. */
+  at: string | number | null;
+  count: number;
+  /** `kind|message`, the app's own row identity. */
+  signature: string | null;
+  install_id: string | null;
+  client_name: string | null;
 }
 
-/** Cut to a limit rather than reject: an error must not be lost because its message was long. */
 function clip(value: unknown, limit: number): string | null {
   if (typeof value !== "string") return null;
   const text = value.trim();
   if (!text) return null;
   return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
+}
+
+/** Keeps the client's exact words: the signature it acknowledges by is built from them. */
+function verbatim(value: unknown, limit: number): string | null {
+  if (typeof value !== "string") return null;
+  if (!value) return null;
+  return value.length > limit ? value.slice(0, limit) : value;
 }
 
 function pick(row: Record<string, unknown>, names: string[]): unknown {
@@ -67,7 +93,6 @@ function pick(row: Record<string, unknown>, names: string[]): unknown {
   return undefined;
 }
 
-/** A device is often an object; store it as text without caring about its keys. */
 function asText(value: unknown, limit: number): string | null {
   if (value === undefined || value === null) return null;
   if (typeof value === "string") return clip(value, limit);
@@ -79,32 +104,66 @@ function asText(value: unknown, limit: number): string | null {
   }
 }
 
-interface PreparedRow extends IncomingRow {
-  /** The row exactly as the client sent it, so a field this route does not know is still kept. */
-  raw: string;
+function signatureOf(kind: string, message: string | null): string | null {
+  if (!message) return null;
+  return `${kind}|${message}`;
 }
 
-function normaliseRow(raw: unknown): PreparedRow | null {
+/** One element of the app's `events` array, kept as the app means it. */
+function fromEvent(event: unknown, envelope: { install: string | null; client: string | null; device: string | null }): PreparedRow | null {
+  if (!event || typeof event !== "object" || Array.isArray(event)) return null;
+  const row = event as Record<string, unknown>;
+  const kind = verbatim(pick(row, ["kind", "type"]), 40) ?? "other";
+  const message = verbatim(pick(row, ["message", "title", "error"]), MESSAGE_LIMIT);
+  const detail = verbatim(pick(row, ["detail", "stack", "trace", "stacktrace", "context"]), DETAIL_LIMIT);
+  if (!message && !detail) return null;
+  const atValue = pick(row, ["at", "timestamp", "ts"]);
+  const at = typeof atValue === "number" ? atValue : typeof atValue === "string" ? atValue : null;
+  const count = Math.min(Math.max(Math.trunc(Number(pick(row, ["count", "occurrences", "hits"]) ?? 1)) || 1, 1), 100_000);
+  return {
+    raw: JSON.stringify(event).slice(0, RAW_LIMIT),
+    client_id: null,
+    kind,
+    message,
+    detail,
+    app_version: null,
+    platform: null,
+    device: envelope.device,
+    client_ts: typeof at === "number" ? new Date(at).toISOString() : typeof at === "string" ? at : null,
+    at,
+    count,
+    signature: signatureOf(kind, message),
+    install_id: envelope.install,
+    client_name: envelope.client,
+  };
+}
+
+/** A row in one of the other shapes: a bare array, `{items:[...]}`, or a single row object. */
+function fromLooseRow(raw: unknown): PreparedRow | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const row = raw as Record<string, unknown>;
   const kindText = (clip(pick(row, ["kind", "type", "category"]), SHORT_LIMIT) ?? "other").toLowerCase();
-  const message =
-    clip(pick(row, ["message", "title", "error", "exception"]), MESSAGE_LIMIT) ??
-    clip(pick(row, ["detail", "stack", "trace", "stacktrace"]), MESSAGE_LIMIT);
+  const kind = KINDS.has(kindText) ? kindText : "other";
+  const message = clip(pick(row, ["message", "title", "error", "exception"]), MESSAGE_LIMIT) ?? clip(pick(row, ["detail", "stack", "trace", "stacktrace"]), MESSAGE_LIMIT);
   const detail = clip(pick(row, ["detail", "stack", "trace", "stacktrace", "context"]), DETAIL_LIMIT);
-  const clientId = asText(pick(row, ["client_id", "clientId", "row_id", "local_id", "id"]), SHORT_LIMIT);
-  // A row with neither a message nor anything else identifying is not worth a row write.
   if (!message && !detail) return null;
+  const clientId = asText(pick(row, ["client_id", "clientId", "row_id", "local_id", "id"]), SHORT_LIMIT);
+  const atValue = pick(row, ["client_ts", "clientTs", "timestamp", "ts", "occurred_at"]);
   return {
-    raw: JSON.stringify(raw).slice(0, RAW_LIMIT),
-    kind: KINDS.has(kindText) ? kindText : "other",
+    raw: JSON.stringify(row).slice(0, RAW_LIMIT),
+    client_id: clientId,
+    kind,
     message,
     detail,
     app_version: clip(pick(row, ["app_version", "appVersion", "version"]), SHORT_LIMIT),
     platform: clip(pick(row, ["platform", "os"]), SHORT_LIMIT),
     device: asText(pick(row, ["device", "device_model", "deviceModel"]), SHORT_LIMIT * 2),
-    client_ts: clip(pick(row, ["client_ts", "clientTs", "timestamp", "ts", "occurred_at"]), 40),
-    client_id: clientId,
+    client_ts: clip(atValue, 40),
+    at: typeof atValue === "number" || typeof atValue === "string" ? atValue : null,
+    count: 1,
+    signature: signatureOf(kind, message),
+    install_id: clip(pick(row, ["install", "install_id", "installId"]), 64),
+    client_name: clip(pick(row, ["client"]), SHORT_LIMIT),
   };
 }
 
@@ -145,21 +204,41 @@ errorRoutes.post("/errors", async (c) => {
     throw errors.validation({ body: "Body must be valid JSON." });
   }
 
+  const body = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+  const isEnvelope = !!body && Array.isArray(body.events);
   const list: unknown[] = Array.isArray(parsed)
     ? parsed
-    : parsed && typeof parsed === "object" && Array.isArray((parsed as any).items)
-      ? ((parsed as any).items as unknown[])
-      : [parsed];
+    : body && Array.isArray(body.items)
+      ? (body.items as unknown[])
+      : isEnvelope
+        ? (body!.events as unknown[])
+        : [parsed];
 
-  const rows = list.map(normaliseRow).filter((row): row is PreparedRow => row !== null).slice(0, MAX_ROWS);
+  const headerInstall = c.req.header("x-error-install") ?? null;
+  const envelope = {
+    install: clip(body?.install, 64) ?? clip(headerInstall, 64),
+    client: clip(body?.client, SHORT_LIMIT) ?? clip(c.req.header("x-error-client"), SHORT_LIMIT),
+    device: clip(body?.device, SHORT_LIMIT * 2),
+  };
+
+  const mapped = list
+    .slice(0, MAX_ROWS)
+    .map((item) => (isEnvelope ? fromEvent(item, envelope) : fromLooseRow(item)));
+  const rows = mapped.filter((row): row is PreparedRow => row !== null);
   const overLimit = Math.max(0, list.length - MAX_ROWS);
+
+  // An envelope whose events all failed to parse is a contract mismatch, not an empty batch. Saying
+  // 400 keeps the rows on the phone; answering 2xx would let the app delete errors it never stored.
+  if (isEnvelope && list.length > 0 && rows.length === 0) {
+    throw errors.validation({ events: "No event in this batch carried a message or a detail." });
+  }
 
   const userId = await optionalUser(c);
   const ipHash = await hashIp(c);
   await enforceRateLimit(c.env, "client-errors", ipHash ?? userId ?? "unknown", 30, 3600);
 
   if (rows.length === 0) {
-    return c.json({ accepted: 0, duplicates: 0, dropped: overLimit, ids: [] as string[] }, 202);
+    return c.json({ accepted: 0, duplicates: 0, dropped: overLimit, ids: [] as string[], ack: [] as unknown[] }, 202);
   }
 
   const now = nowIso();
@@ -171,34 +250,35 @@ errorRoutes.post("/errors", async (c) => {
   if (room <= 0) {
     // Deliberately not an error: the phone must keep its queue and try later, not lose it.
     return c.json(
-      {
-        accepted: 0,
-        duplicates: 0,
-        dropped: rows.length + overLimit,
-        ids: [] as string[],
-        reason: "daily_cap",
-      },
+      { accepted: 0, duplicates: 0, dropped: rows.length + overLimit, ids: [] as string[], ack: [] as unknown[], reason: "daily_cap" },
       202,
     );
   }
 
   const taken = rows.slice(0, room);
-
+  // The same event again is the same row: install, the app's own signature, and the event's time.
+  // A recurrence later carries a later time, so it is its own row and the history survives.
   const keys = await Promise.all(
-    taken.map(async (row) => (row.client_id ? await sha256Hex(`${userId ?? "anon"}:${row.client_id}`) : null)),
+    taken.map(async (row) =>
+      row.client_id
+        ? await sha256Hex(`${userId ?? "anon"}:${row.client_id}`)
+        : await sha256Hex(`${row.install_id ?? "noinstall"}:${row.signature ?? row.message ?? ""}:${row.at ?? "noat"}`),
+    ),
   );
 
   const batch = taken.map((row, index) =>
     c.env.DB.prepare(
       `INSERT OR IGNORE INTO client_errors
-         (id, user_id, client_id, dedupe_key, kind, message, detail, app_version, platform, device,
-          client_ts, ip_hash, raw, received_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, user_id, client_id, dedupe_key, install_id, client_name, kind, message, detail,
+          app_version, platform, device, client_ts, occurrence_count, ip_hash, raw, received_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).bind(
       newId(),
       userId,
       row.client_id,
       keys[index],
+      row.install_id,
+      row.client_name,
       row.kind,
       row.message,
       row.detail,
@@ -206,6 +286,7 @@ errorRoutes.post("/errors", async (c) => {
       row.platform,
       row.device,
       row.client_ts,
+      row.count,
       ipHash,
       row.raw,
       now,
@@ -216,14 +297,17 @@ errorRoutes.post("/errors", async (c) => {
   const accepted = results.reduce((sum, result) => sum + (result.meta?.changes ?? 0), 0);
   const duplicates = taken.length - accepted;
 
-  // Every row id the client sent is echoed back, whether it was new or already stored: from the
-  // queue's side both mean "this one landed, drop it".
+  // Everything the server now holds, in the client's own terms. The app drops exactly these and
+  // keeps the rest: a row that did not land (over the limit, past the daily cap) is not in here.
+  // The id the client sent, when it sent one; otherwise the app's own kind|message key.
+  const ack = taken.map((row) => ({ id: row.client_id ?? row.signature, signature: row.signature, at: row.at }));
   return c.json(
     {
       accepted,
       duplicates,
       dropped: overLimit + (rows.length - taken.length),
-      ids: taken.map((row) => row.client_id).filter((id): id is string => !!id),
+      ids: ack.map((item) => item.id).filter((value): value is string => !!value),
+      ack,
     },
     202,
   );
@@ -255,14 +339,16 @@ errorRoutes.get("/errors", async (c) => {
   }
   const where = filters.length ? `WHERE ${filters.join(" AND ")}` : "";
   const rows = await c.env.DB.prepare(
-    `SELECT id, user_id, kind, message, detail, app_version, platform, device, client_ts, received_at
+    `SELECT id, user_id, install_id, client_name, kind, message, detail, app_version, platform,
+            device, client_ts, occurrence_count, received_at
        FROM client_errors ${where} ORDER BY received_at DESC LIMIT ?`,
   )
     .bind(...values, limit)
     .all<any>();
 
   const counts = await c.env.DB.prepare(
-    `SELECT kind, COUNT(*) AS n FROM client_errors ${where} GROUP BY kind ORDER BY n DESC`,
+    `SELECT kind, COUNT(*) AS rows, SUM(occurrence_count) AS hits, COUNT(DISTINCT install_id) AS installs
+       FROM client_errors ${where} GROUP BY kind ORDER BY hits DESC`,
   )
     .bind(...values)
     .all<any>();

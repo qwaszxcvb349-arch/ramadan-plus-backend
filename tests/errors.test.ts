@@ -8,6 +8,60 @@ async function post(payload: unknown, token?: string) {
   return api("/errors", { token, body: payload });
 }
 
+describe("the app's own envelope", () => {
+  it("stores one row per event, keeps the count, and acks by the app's signature", async () => {
+    const body = {
+      client: "ramadan-plus-android",
+      install: "install-abc",
+      device: "android 14 (sdk 34) · samsung SM-A155F · app 0.9",
+      events: [
+        { at: 1765572000000, kind: "playback", message: "تعذر تشغيل التلاوة", count: 3, detail: "surah=2 ayah=255 reciter=alafasy" },
+        { at: 1765572001000, kind: "network", message: "GET /me answered 500", count: 1 },
+      ],
+    };
+    const res = await api("/errors", { body });
+    expect(res.status).toBe(202);
+    expect(res.body.accepted).toBe(2);
+    // The app drops exactly what is echoed: its own kind|message key, plus the event time.
+    expect(res.body.ack).toEqual([
+      { id: "playback|تعذر تشغيل التلاوة", signature: "playback|تعذر تشغيل التلاوة", at: 1765572000000 },
+      { id: "network|GET /me answered 500", signature: "network|GET /me answered 500", at: 1765572001000 },
+    ]);
+    expect(res.body.ids).toContain("playback|تعذر تشغيل التلاوة");
+
+    const rows = await db()
+      .prepare(`SELECT kind, message, detail, occurrence_count, install_id, client_ts FROM client_errors WHERE install_id = 'install-abc' ORDER BY client_ts`)
+      .all<any>();
+    const list = rows.results ?? [];
+    expect(list.length).toBe(2);
+    expect(list[0].kind).toBe("playback");
+    expect(list[0].message).toBe("تعذر تشغيل التلاوة");
+    // The count is the only record of how often it actually failed, so it is a column.
+    expect(list[0].occurrence_count).toBe(3);
+    expect(list[1].occurrence_count).toBe(1);
+    expect(list[0].install_id).toBe("install-abc");
+    expect(list[0].client_ts).toBe("2025-12-12T20:40:00.000Z");
+  });
+
+  it("stores a re-sent event once, and still acks it so the app can drop it", async () => {
+    const event = { at: 1765572000000, kind: "crash", message: "same crash", count: 2 };
+    const first = await api("/errors", { body: { client: "c", install: "install-retry", device: "d", events: [event] } });
+    const second = await api("/errors", { body: { client: "c", install: "install-retry", device: "d", events: [event] } });
+    expect(first.body.accepted).toBe(1);
+    expect(second.body.accepted).toBe(0);
+    expect(second.body.duplicates).toBe(1);
+    expect(second.body.ack).toEqual([{ id: "crash|same crash", signature: "crash|same crash", at: 1765572000000 }]);
+    const count = await db().prepare(`SELECT COUNT(*) AS n FROM client_errors WHERE install_id = 'install-retry'`).first<{ n: number }>();
+    expect(count?.n).toBe(1);
+  });
+
+  it("answers 400 for an envelope whose events carry nothing, so the phone keeps them", async () => {
+    const res = await api("/errors", { body: { client: "c", install: "i", device: "d", events: [{ at: 1 }, {}] } });
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe("validation_failed");
+  });
+});
+
 describe("the app's error log", () => {
   it("stores one report and hands back the client's row id so the queue can drop it", async () => {
     const res = await post({
