@@ -355,17 +355,22 @@ The app keeps a bounded queue of its own failures on the phone and posts it here
   → `202`
   ```json
   {
-    "accepted": 2, "duplicates": 0, "dropped": 0,
-    "ids": ["playback|…", "network|…"],
+    "accepted": 2, "duplicates": 0, "coerced": 0, "dropped": 0,
+    "ids": ["row-7f3a", "row-9c1b"],
     "ack": [
-      {"id": "playback|…", "signature": "playback|…", "at": 1765572000000}
+      {"id": "row-7f3a", "signature": "playback|…", "at": 1765572000000}
     ]
   }
   ```
-  **The app must drop only the rows listed in `ack`, never a whole 2xx.** `ack` carries one entry per
+  **The app must drop only the rows listed in `ack`, never a whole 2xx.** `ack[].id` is the event's
+  own `id` when it sent one, echoed verbatim, because that is what the app matches on; `signature`
+  is the fallback handle for a build that sends no id. `ack` carries one entry per
   row the server now holds, including a row that was already stored from an earlier attempt
   (`duplicates`), so a lost response costs nothing. `id` is the client's own id when it sent one and
   the `kind|message` signature otherwise.
+
+  `coerced` counts the stored rows whose `kind` was missing and had to be stored as `other`; those
+  rows are still stored, and are flagged in `ack`. `accepted` means stored, not well formed.
 
   Limits: 200 rows and 128 KB a request, 30 requests an hour per address, 5,000 rows a day in total.
   Past the daily cap the answer is still `202` with `"reason": "daily_cap"` and nothing stored, so

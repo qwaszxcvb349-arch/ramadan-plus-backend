@@ -2,7 +2,7 @@
 
 Command: `npm test` (vitest with `@cloudflare/vitest-pool-workers`).
 Runtime: the real Workers runtime (workerd) with a real D1 database. Not mocks, not Node.
-Result at the time of writing: **182 passed, 0 failed** (19 files).
+Result at the time of writing: **184 passed, 0 failed** (19 files).
 
 | file | covers |
 |---|---|
@@ -180,3 +180,18 @@ Note: storage isolation is off in `vitest.config.ts` because a Durable Object so
 - The test rows from those checks were deleted; the table is empty.
 - Not exercised: `GET /errors` with the real service token (its value is not in this agent's hands;
   without it the route answers 401, which was checked).
+
+### The ack contract, 2026-12-12 (versions c79bdfe3 and 440e20c6)
+
+- The client generates a random `id` per queued row and acknowledges only rows whose own id comes
+  back. The ack was echoing `kind|message`, so a stored row came back unacknowledged and the phone
+  re-posted the batch forever. An event's `id` is now its client id, echoed verbatim in `ids` and
+  `ack[].id`, with `signature` kept as the fallback for a build that sends no id.
+- Live, with the exact client body and ids `row-3f9c1d7a` / `row-b84e2f10`: 6 of 6 checks, including
+  that both ids appear quoted in the raw response and that a re-post acks the same ids with
+  `duplicates: 2`.
+- `coerced`: a row with no kind is stored as `other` and counted, so `accepted` stays honest about
+  what it means. Live: two events, one without a kind, gave `accepted: 2, coerced: 1` and the
+  coerced row flagged in `ack`, with both client ids echoed.
+- The build agent's own three client-shaped batches landed and were acked from its side.
+- Every probe row from these checks was deleted; the table holds nothing that is not a real report.
