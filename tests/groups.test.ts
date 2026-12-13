@@ -163,10 +163,10 @@ describe("resetting the invite code", () => {
     const withNew = await api("/groups/join", { token: joiner.token, body: { join_code: newCodeValue } });
     expect(withNew.status).toBe(200);
 
-    // A plain member may rotate it while members_can_invite_by_link is on, which is the default;
-    // a stranger cannot.
+    // The invite link is admins-only by default, so a plain member is refused with no switch flipped;
+    // a stranger gets the same 404 any non-member gets.
     const byMember = await api(`/groups/${groupId}/invites/reset`, { method: "POST", token: member.token, body: {} });
-    expect(byMember.status).toBe(200);
+    expect(byMember.status).toBe(403);
     const stranger = await newUser("غريب");
     const byStranger = await api(`/groups/${groupId}/invites/reset`, { method: "POST", token: stranger.token, body: {} });
     expect(byStranger.status).toBe(404);
@@ -301,12 +301,12 @@ describe("the group-level switches", () => {
     return { owner, member, stranger, groupId, conversationId: view.body.conversation_id as string, view };
   }
 
-  it("defaults all four to true, as WhatsApp does", async () => {
+  it("defaults send, edit info and add members to true, and the invite link to admins only", async () => {
     const { view } = await groupOfThree();
     expect(view.body.members_can_send).toBe(true);
     expect(view.body.members_can_edit_info).toBe(true);
     expect(view.body.members_can_add_members).toBe(true);
-    expect(view.body.members_can_invite_by_link).toBe(true);
+    expect(view.body.members_can_invite_by_link).toBe(false);
   });
 
   it("turns the group into admins-only posting, and refuses a member in the same shape as an admin", async () => {
@@ -372,6 +372,11 @@ describe("the group-level switches", () => {
     const reset = await api(`/groups/${groupId}/invites/reset`, { method: "POST", token: member.token, body: {} });
     expect(reset.status).toBe(403);
     expect(reset.body.error.message).toBe("Only admins can use this group's invite link.");
+
+    // And when the owner opens the link to members, the member can rotate it.
+    await api(`/groups/${groupId}`, { method: "PATCH", token: owner.token, body: { members_can_invite_by_link: true } });
+    const allowed = await api(`/groups/${groupId}/invites/reset`, { method: "POST", token: member.token, body: {} });
+    expect(allowed.status).toBe(200);
   });
 
   it("reports the switches to a member too, so the composer can disable itself", async () => {
@@ -381,5 +386,107 @@ describe("the group-level switches", () => {
     expect(view.body.my_role).toBe("member");
     expect(view.body.members_can_send).toBe(false);
     expect(view.body.my_permissions.can_send_messages).toBe(false);
+  });
+});
+
+describe("join requests", () => {
+  it("files a request instead of adding the member, then lets them in with a system line", async () => {
+    const owner = await newUser("مالك");
+    const joiner = await newUser("طالب");
+    const groupId = await makeGroup(owner.token, "مجموعة الطلبات");
+    const code = (await api(`/groups/${groupId}`, { token: owner.token })).body.join_code as string;
+
+    // Off by default: the code still adds at once, as before.
+    const direct = await api("/groups/join", { token: joiner.token, body: { join_code: code } });
+    expect(direct.status).toBe(200);
+    const left = await api(`/groups/${groupId}/leave`, { method: "POST", token: joiner.token, body: {} });
+    expect(left.status).toBe(204);
+
+    const on = await api(`/groups/${groupId}`, { method: "PATCH", token: owner.token, body: { join_requests_enabled: true } });
+    expect(on.body.join_requests_enabled).toBe(true);
+
+    const asked = await api("/groups/join", { token: joiner.token, body: { join_code: code } });
+    expect(asked.status).toBe(201);
+    expect(asked.body.status).toBe("pending");
+    const requestId = asked.body.request_id as string;
+
+    // Asking twice answers with the same request instead of a second one.
+    const again = await api("/groups/join", { token: joiner.token, body: { join_code: code } });
+    expect(again.status).toBe(200);
+    expect(again.body.request_id).toBe(requestId);
+
+    // The joiner is not a member yet.
+    const notYet = await api(`/groups/${groupId}`, { token: joiner.token });
+    expect(notYet.status).toBe(404);
+
+    const list = await api(`/groups/${groupId}/join-requests`, { token: owner.token });
+    expect(list.status).toBe(200);
+    expect(list.body.items.map((i: any) => i.id)).toEqual([requestId]);
+    expect(list.body.items[0].user.display_name).toBe("طالب");
+
+    const approved = await api(`/groups/${groupId}/join-requests/${requestId}/approve`, { method: "POST", token: owner.token, body: {} });
+    expect(approved.status).toBe(200);
+    expect(approved.body.status).toBe("approved");
+    expect(approved.body.member_count).toBe(2);
+
+    // The system line is a real message in the thread, with the facts in metadata.
+    const conversationId = approved.body.system_message_id ? (await api(`/groups/${groupId}`, { token: owner.token })).body.conversation_id : null;
+    const thread = await api(`/conversations/${conversationId}/messages`, { token: owner.token });
+    const system = thread.body.items.find((m: any) => m.id === approved.body.system_message_id);
+    expect(system.type).toBe("system");
+    expect(system.body).toBe(null);
+    expect(system.metadata.kind).toBe("member_joined");
+    expect(system.metadata.user.display_name).toBe("طالب");
+    expect(system.sender.deleted).toBe(true);
+
+    // Now a member, and the request cannot be answered twice.
+    const inside = await api(`/groups/${groupId}`, { token: joiner.token });
+    expect(inside.status).toBe(200);
+    const twice = await api(`/groups/${groupId}/join-requests/${requestId}/approve`, { method: "POST", token: owner.token, body: {} });
+    expect(twice.status).toBe(409);
+  });
+
+  it("rejects a request without writing anything to the chat", async () => {
+    const owner = await newUser("مالك");
+    const joiner = await newUser("طالب");
+    const groupId = await makeGroup(owner.token, "مجموعة الرفض");
+    const code = (await api(`/groups/${groupId}`, { token: owner.token })).body.join_code as string;
+    await api(`/groups/${groupId}`, { method: "PATCH", token: owner.token, body: { join_requests_enabled: true } });
+
+    const asked = await api("/groups/join", { token: joiner.token, body: { join_code: code } });
+    const requestId = asked.body.request_id as string;
+    const before = await api(`/groups/${groupId}`, { token: owner.token });
+    const rejected = await api(`/groups/${groupId}/join-requests/${requestId}/reject`, { method: "POST", token: owner.token, body: {} });
+    expect(rejected.status).toBe(200);
+    expect(rejected.body.status).toBe("rejected");
+    const thread = await api(`/conversations/${before.body.conversation_id}/messages`, { token: owner.token });
+    expect(thread.body.items.length).toBe(0);
+    const stillOut = await api(`/groups/${groupId}`, { token: joiner.token });
+    expect(stillOut.status).toBe(404);
+    // And they may ask again after a rejection.
+    const again = await api("/groups/join", { token: joiner.token, body: { join_code: code } });
+    expect(again.status).toBe(201);
+  });
+
+  it("keeps the pending list to people who may add members", async () => {
+    const owner = await newUser("مالك");
+    const member = await newUser("عضو");
+    const joiner = await newUser("طالب");
+    const groupId = await makeGroup(owner.token, "مجموعة النظر");
+    const code = (await api(`/groups/${groupId}`, { token: owner.token })).body.join_code as string;
+    await befriend(owner, member);
+    const invite = await api(`/groups/${groupId}/invites`, { token: owner.token, body: { user_ids: [member.id] } });
+    await api(`/groups/invites/${invite.body.created[0]}/accept`, { method: "POST", token: member.token, body: {} });
+    await api(`/groups/${groupId}`, { method: "PATCH", token: owner.token, body: { join_requests_enabled: true } });
+    await api("/groups/join", { token: joiner.token, body: { join_code: code } });
+
+    const asMember = await api(`/groups/${groupId}/join-requests`, { token: member.token });
+    expect(asMember.status).toBe(200); // members may add members by default
+    await api(`/groups/${groupId}`, { method: "PATCH", token: owner.token, body: { members_can_add_members: false } });
+    const afterSwitch = await api(`/groups/${groupId}/join-requests`, { token: member.token });
+    expect(afterSwitch.status).toBe(403);
+    const stranger = await newUser("غريب");
+    const asStranger = await api(`/groups/${groupId}/join-requests`, { token: stranger.token });
+    expect(asStranger.status).toBe(404);
   });
 });

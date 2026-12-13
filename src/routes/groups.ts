@@ -40,6 +40,8 @@ async function groupView(c: Context<App>, groupId: string, userId: string) {
     members_can_edit_info: group.members_can_edit_info !== 0,
     members_can_add_members: group.members_can_add_members !== 0,
     members_can_invite_by_link: group.members_can_invite_by_link !== 0,
+    // When true, a valid join code files a request instead of adding the member.
+    join_requests_enabled: group.join_requests_enabled === 1,
     member_count: count?.n ?? 0,
     join_code: group.join_code,
     conversation_id: conversation?.id ?? null,
@@ -193,6 +195,36 @@ export interface GroupSwitches {
   members_can_invite_by_link: boolean;
 }
 
+/**
+ * A line in the conversation that nobody wrote: "X joined the group", "Y approved Z".
+ *
+ * It is an ordinary message row with type "system", no sender, and the facts in metadata, so it
+ * arrives through the same socket event and the same paging as everything else and needs no second
+ * delivery path. The client renders it from metadata.kind and ignores the sender block.
+ */
+async function systemMessage(env: Env, conversationId: string, metadata: Record<string, unknown>): Promise<string> {
+  const id = newId();
+  const now = nowIso();
+  await env.DB.prepare(
+    `INSERT INTO messages (id, conversation_id, seq, sender_id, sender_deleted, type, body, metadata,
+                           client_id, created_at)
+     SELECT ?1, ?2, COALESCE(MAX(seq), 0) + 1, NULL, 1, 'system', NULL, ?3, ?4, ?5
+       FROM messages WHERE conversation_id = ?2`,
+  )
+    .bind(id, conversationId, JSON.stringify(metadata), `system:${id}`, now)
+    .run();
+  await env.DB.prepare(`UPDATE conversations SET last_message_at = ? WHERE id = ?`).bind(now, conversationId).run();
+  return id;
+}
+
+/** The conversation of a group, or null. */
+async function groupConversationId(env: Env, groupId: string): Promise<string | null> {
+  const row = await env.DB.prepare(`SELECT id FROM conversations WHERE group_id = ?`)
+    .bind(groupId)
+    .first<{ id: string }>();
+  return row?.id ?? null;
+}
+
 /** Adding a member touches both the group roster and its conversation in one batch. */
 async function addMember(env: Env, groupId: string, userId: string, role: "owner" | "admin" | "member") {
   const conversation = await env.DB.prepare(`SELECT id FROM conversations WHERE group_id = ?`)
@@ -245,8 +277,12 @@ groupRoutes.post("/groups", requireAuth, async (c) => {
   const now = nowIso();
   await c.env.DB.batch([
     c.env.DB.prepare(
-      `INSERT INTO groups (id, name, description, avatar_media_id, owner_id, join_code, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      // The invite link starts admins-only, as it is in WhatsApp; the owner can open it up in the
+      // group's settings. Written explicitly so a database built from an older schema cannot hand a
+      // new group a different default.
+      `INSERT INTO groups (id, name, description, avatar_media_id, owner_id, join_code, created_at, updated_at,
+                           members_can_invite_by_link)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`,
     ).bind(groupId, body.name, body.description ?? null, body.avatar_media_id ?? null, user.id, newCode(6), now, now),
     c.env.DB.prepare(`INSERT INTO group_members (group_id, user_id, role, joined_at) VALUES (?, ?, 'owner', ?)`)
       .bind(groupId, user.id, now),
@@ -330,6 +366,7 @@ groupRoutes.patch("/groups/:id", requireAuth, async (c) => {
       members_can_edit_info: z.boolean().optional(),
       members_can_add_members: z.boolean().optional(),
       members_can_invite_by_link: z.boolean().optional(),
+      join_requests_enabled: z.boolean().optional(),
     }),
   );
   // A member who may edit the group's info may change its name, description and picture. The policy
@@ -338,7 +375,8 @@ groupRoutes.patch("/groups/:id", requireAuth, async (c) => {
     body.members_can_send !== undefined ||
     body.members_can_edit_info !== undefined ||
     body.members_can_add_members !== undefined ||
-    body.members_can_invite_by_link !== undefined;
+    body.members_can_invite_by_link !== undefined ||
+    body.join_requests_enabled !== undefined;
   if (policy && role === "member") {
     throw errors.forbidden("Only the owner or an admin can change this group's permissions.");
   }
@@ -351,6 +389,7 @@ groupRoutes.patch("/groups/:id", requireAuth, async (c) => {
             members_can_edit_info = COALESCE(?, members_can_edit_info),
             members_can_add_members = COALESCE(?, members_can_add_members),
             members_can_invite_by_link = COALESCE(?, members_can_invite_by_link),
+            join_requests_enabled = COALESCE(?, join_requests_enabled),
             updated_at = ?
       WHERE id = ?`,
   )
@@ -363,6 +402,7 @@ groupRoutes.patch("/groups/:id", requireAuth, async (c) => {
       bit(body.members_can_edit_info),
       bit(body.members_can_add_members),
       bit(body.members_can_invite_by_link),
+      bit(body.join_requests_enabled),
       nowIso(),
       groupId,
     )
@@ -390,6 +430,47 @@ groupRoutes.post("/groups/join", requireAuth, async (c) => {
     .bind(group.id, user.id)
     .first();
   if (already) throw errors.conflict("Already a member.");
+
+  // Join requests: with the flag on, a valid code asks to be let in instead of letting you in.
+  if (group.join_requests_enabled === 1) {
+    const existing = await c.env.DB.prepare(
+      `SELECT id FROM group_join_requests WHERE group_id = ? AND user_id = ? AND status = 'pending'`,
+    )
+      .bind(group.id, user.id)
+      .first<{ id: string }>();
+    if (existing) {
+      return c.json(
+        { status: "pending", request_id: existing.id, group: { id: group.id, name: group.name } },
+        200,
+      );
+    }
+    const requestId = newId();
+    const now = nowIso();
+    await c.env.DB.prepare(
+      `INSERT INTO group_join_requests (id, group_id, user_id, status, created_at) VALUES (?, ?, ?, 'pending', ?)`,
+    )
+      .bind(requestId, group.id, user.id, now)
+      .run();
+    // The people who can let them in are told, once, in the app.
+    const conversation = await groupConversationId(c.env, group.id);
+    if (conversation) {
+      notify(c, c.env, await conversationMemberIds(c.env, conversation), "group.join_request", {
+        group_id: group.id,
+        request_id: requestId,
+        user: await publicUser(c, c.env, user.id),
+      });
+    }
+    return c.json(
+      {
+        status: "pending",
+        request_id: requestId,
+        group: { id: group.id, name: group.name },
+        created_at: now,
+      },
+      201,
+    );
+  }
+
   await addMember(c.env, group.id, user.id, "member");
   const conversation = await c.env.DB.prepare(`SELECT id FROM conversations WHERE group_id = ?`).bind(group.id).first<{ id: string }>();
   if (conversation) {
@@ -457,6 +538,97 @@ groupRoutes.post("/groups/invites/:inviteId/accept", requireAuth, async (c) => {
   await c.env.DB.prepare(`UPDATE group_invites SET status = 'accepted' WHERE id = ?`).bind(invite.id).run();
   await addMember(c.env, invite.group_id, user.id, "member");
   return c.json(await groupView(c, invite.group_id, user.id));
+});
+
+/** The requests waiting for an answer. Whoever may add members may see them. */
+groupRoutes.get("/groups/:id/join-requests", requireAuth, async (c) => {
+  const groupId = c.req.param("id");
+  await requireCapability(c, groupId, "can_add_members");
+  const rows = await c.env.DB.prepare(
+    `SELECT r.id, r.user_id, r.created_at, u.display_name, u.avatar_media_id
+       FROM group_join_requests r
+       JOIN users u ON u.id = r.user_id
+      WHERE r.group_id = ? AND r.status = 'pending'
+      ORDER BY r.created_at ASC LIMIT 200`,
+  )
+    .bind(groupId)
+    .all<any>();
+  return c.json({
+    items: (rows.results ?? []).map((row: any) => ({
+      id: row.id,
+      user: { user_id: row.user_id, display_name: row.display_name, avatar_url: mediaUrl(c, row.avatar_media_id) },
+      created_at: row.created_at,
+    })),
+    next_cursor: null,
+  });
+});
+
+/** Let one person in. The roster, the conversation and the system line move together. */
+groupRoutes.post("/groups/:id/join-requests/:requestId/approve", requireAuth, async (c) => {
+  const groupId = c.req.param("id");
+  const { user } = await requireCapability(c, groupId, "can_add_members");
+  const requestId = c.req.param("requestId");
+  const request = await c.env.DB.prepare(
+    `SELECT id, user_id, status FROM group_join_requests WHERE id = ? AND group_id = ?`,
+  )
+    .bind(requestId, groupId)
+    .first<{ id: string; user_id: string; status: string }>();
+  if (!request) throw errors.notFound();
+  if (request.status !== "pending") throw errors.conflict("That request has already been answered.");
+
+  const now = nowIso();
+  await addMember(c.env, groupId, request.user_id, "member");
+  await c.env.DB.prepare(
+    `UPDATE group_join_requests SET status = 'approved', decided_at = ?, decided_by = ? WHERE id = ?`,
+  )
+    .bind(now, user.id, requestId)
+    .run();
+
+  const conversation = await groupConversationId(c.env, groupId);
+  const joined = await publicUser(c, c.env, request.user_id);
+  const approver = await publicUser(c, c.env, user.id);
+  let messageId: string | null = null;
+  if (conversation) {
+    messageId = await systemMessage(c.env, conversation, {
+      kind: "member_joined",
+      via: "join_request",
+      user: joined,
+      approved_by: approver,
+    });
+    notify(c, c.env, await conversationMemberIds(c.env, conversation), "group.update", {
+      group_id: groupId,
+      kind: "member_joined",
+      user: joined,
+    });
+  }
+  return c.json({
+    request_id: requestId,
+    status: "approved",
+    user: joined,
+    approved_by: approver,
+    system_message_id: messageId,
+    member_count: (await c.env.DB.prepare(`SELECT COUNT(*) AS n FROM group_members WHERE group_id = ?`).bind(groupId).first<{ n: number }>())?.n ?? 0,
+  });
+});
+
+/** Turn one person away. Nothing is written to the conversation. */
+groupRoutes.post("/groups/:id/join-requests/:requestId/reject", requireAuth, async (c) => {
+  const groupId = c.req.param("id");
+  const { user } = await requireCapability(c, groupId, "can_add_members");
+  const requestId = c.req.param("requestId");
+  const request = await c.env.DB.prepare(
+    `SELECT id, user_id, status FROM group_join_requests WHERE id = ? AND group_id = ?`,
+  )
+    .bind(requestId, groupId)
+    .first<{ id: string; user_id: string; status: string }>();
+  if (!request) throw errors.notFound();
+  if (request.status !== "pending") throw errors.conflict("That request has already been answered.");
+  await c.env.DB.prepare(
+    `UPDATE group_join_requests SET status = 'rejected', decided_at = ?, decided_by = ? WHERE id = ?`,
+  )
+    .bind(nowIso(), user.id, requestId)
+    .run();
+  return c.json({ request_id: requestId, status: "rejected", user: await publicUser(c, c.env, request.user_id) });
 });
 
 /**

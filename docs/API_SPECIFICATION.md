@@ -431,18 +431,18 @@ and a `Retry-After: 2` header, never a `500`. Proven at 800 and 1,200 simultaneo
 ### Group switches: what a plain member may do
 
 Four switches on the group, WhatsApp's model, both layers enforced on the routes that name them.
-All four default to `true`, so a group that never opens the screen behaves as it always did, with
-one exception worth knowing: before these existed, only the owner and admins could edit a group's
-info or rotate its invite link. With `members_can_edit_info` and `members_can_invite_by_link` on by
-default, members may now do both, which is WhatsApp's behaviour. Set either to `false` to restore
-the tighter rule for a group.
+Three of the four default to `true` and `members_can_invite_by_link` defaults to `false`, so a
+group that never opens the screen behaves as it always did, with one exception worth knowing: before these existed, only the owner and admins could edit a group's
+info. With `members_can_edit_info` on by default, members may now do that, which is WhatsApp's
+behaviour; `members_can_invite_by_link` stays off, so the link remains admins-only. Set either
+switch to restore whichever rule a group wants.
 
 | Switch | Default | What it gates for a plain member, and the refusal |
 | --- | --- | --- |
 | `members_can_send` | `true` | `POST /conversations/{id}/messages` in the group conversation: `403` ("Only admins can send messages in this group."). Reading is unaffected. |
 | `members_can_edit_info` | `true` | `PATCH /groups/{id}` for name, description, avatar: `403` ("Only admins can edit this group's info.") |
 | `members_can_add_members` | `true` | `POST /groups/{id}/invites`: `403` ("Only admins can add members to this group.") |
-| `members_can_invite_by_link` | `true` | `POST /groups/{id}/invites/reset`: `403` ("Only admins can use this group's invite link.") |
+| `members_can_invite_by_link` | **`false`** | `POST /groups/{id}/invites/reset`: `403` ("Only admins can use this group's invite link.") The link is an admin thing, as it is in WhatsApp: a member cannot reset it or hand out a new one unless the owner opens it up. |
 
 The switches themselves are not a member's to change: `PATCH /groups/{id}` with any of the four
 answers `403` ("Only the owner or an admin can change this group's permissions.") even when
@@ -450,6 +450,37 @@ answers `403` ("Only the owner or an admin can change this group's permissions."
 
 `GET /groups/{id}` returns all four as booleans, plus `my_role` and `my_permissions`, so a composer
 can disable itself for a member who may not post. The owner is never limited by either layer.
+
+### Join requests
+
+A per-group flag, `join_requests_enabled`, default `false`: a valid join code puts you in at once,
+exactly as before. With the flag on, the same code files a request instead of adding you.
+
+- `POST /groups/join` `{ "join_code": "..." }` with the flag on → `201 {"status":"pending","request_id":"...","group":{"id","name"},"created_at"}`.
+  Asking again while a request is waiting → `200` with the same `request_id`, never a second request.
+  Already a member → `409` ("Already a member."), as before.
+- `GET /groups/{id}/join-requests` → `{"items":[{"id","user":{"user_id","display_name","avatar_url"},"created_at"}],"next_cursor":null}`,
+  oldest first, pending only. Whoever may add members may read it: the owner, an admin with
+  `can_add_members`, or a member while `members_can_add_members` is on. Otherwise `403`, and a
+  non-member `404`.
+- `POST /groups/{id}/join-requests/{request_id}/approve` → `200 {"request_id","status":"approved","user","approved_by","system_message_id","member_count"}`.
+  Adds the member and their conversation membership, and writes the system line.
+- `POST /groups/{id}/join-requests/{request_id}/reject` → `200 {"request_id","status":"rejected","user"}`.
+  Nothing is written to the chat. A rejected person may ask again; an answered request answers `409`
+  ("That request has already been answered.").
+
+The system line is an ordinary message in the group conversation with `type: "system"`, `body: null`,
+`sender` all null with `deleted: true`, and the facts in `metadata`:
+
+```json
+{ "kind": "member_joined", "via": "join_request",
+  "user": { "user_id", "display_name", "avatar_url" },
+  "approved_by": { "user_id", "display_name", "avatar_url" } }
+```
+
+It arrives through the same `message.new` socket event and the same paging as any other message. The
+client renders it from `metadata.kind` and ignores the sender block. An owner or admin who is told
+about a new request gets a `group.join_request` notification with `{group_id, request_id, user}`.
 
 ### Admin permissions
 

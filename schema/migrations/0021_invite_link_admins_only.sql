@@ -1,0 +1,11 @@
+-- The invite link is an admin thing, as it is in WhatsApp: an ordinary member cannot reset it or
+-- hand out a new one. 0019 gave members_can_invite_by_link a default of 1; that was wrong.
+--
+-- Two halves, and both are needed because 0019 is already applied:
+--   * this UPDATE turns the switch off for every existing group, so no group comes out of the
+--     migration with members holding the link;
+--   * the groups INSERT now writes 0 explicitly for new groups, and schema.sql carries DEFAULT 0,
+--     so a fresh database starts in the same place without depending on an ALTERed column default
+--     (SQLite cannot change a column default without rebuilding the table, and rebuilding groups
+--     while ten tables point at it is a bigger risk than this is worth).
+UPDATE groups SET members_can_invite_by_link = 0;
