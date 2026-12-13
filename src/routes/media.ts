@@ -65,6 +65,15 @@ mediaRoutes.post("/media", requireAuth, async (c) => {
   if (!["message", "status"].includes(purpose)) {
     throw errors.validation({ purpose: "purpose must be message or status." });
   }
+  // A view-once upload is sealed at birth: from this moment the bytes are reachable only through a
+  // single-use grant, and never through this route again.
+  const viewOnce = String(form.get("view_once") ?? "false") === "true";
+  if (viewOnce && !["image", "video"].includes(kind)) {
+    throw errors.coded("view_once_unsupported_type", 422, "Only an image or a video can be sealed as view-once.");
+  }
+  if (viewOnce && purpose !== "message") {
+    throw errors.validation({ view_once: "A status cannot be view-once." });
+  }
   const rule = ALLOWED[kind];
   if (!rule) throw errors.validation({ kind: "kind must be image, voice, sticker or video." });
   const raw = form.get("file");
@@ -108,9 +117,10 @@ mediaRoutes.post("/media", requireAuth, async (c) => {
   const expiresAt = purpose === "status" ? new Date(Date.now() + STATUS_TTL_SECONDS * 1000).toISOString() : null;
   await putMedia(c.env, key, bytes, mime, purpose === "status" ? STATUS_TTL_SECONDS : undefined);
   await c.env.DB.prepare(
-    `INSERT INTO media (id, owner_id, kind, mime_type, byte_size, r2_key, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO media (id, owner_id, kind, mime_type, byte_size, r2_key, created_at, expires_at, view_once_state)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
-    .bind(id, user.id, kind, mime, bytes.byteLength, key, now, expiresAt)
+    .bind(id, user.id, kind, mime, bytes.byteLength, key, now, expiresAt, viewOnce ? "sealed" : null)
     .run();
 
   return c.json(
@@ -122,7 +132,9 @@ mediaRoutes.post("/media", requireAuth, async (c) => {
       width: null,
       height: null,
       duration_ms: null,
-      url: mediaUrl(c, id),
+      // A sealed file has no usable url: the only way in is a grant minted by opening the message.
+      url: viewOnce ? null : mediaUrl(c, id),
+      view_once: viewOnce,
       created_at: now,
       expires_at: expiresAt,
     },
@@ -135,6 +147,15 @@ mediaRoutes.get("/media/:mediaId", requireAuth, async (c) => {
   const id = c.req.param("mediaId");
   const row = await c.env.DB.prepare(`SELECT * FROM media WHERE id = ?`).bind(id).first<any>();
   if (!row) throw errors.notFound();
+  // Sealed, opened or expired: this route never serves view-once bytes, to anybody, the owner
+  // included. If it did, "opened" would be a label rather than a fact.
+  if (row.view_once_state) {
+    throw errors.coded(
+      "view_once_no_direct_access",
+      403,
+      "View-once media is served only through the single-use link from opening its message.",
+    );
+  }
 
   let allowed = row.owner_id === user.id;
   if (!allowed) {

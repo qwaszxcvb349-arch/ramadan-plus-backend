@@ -19,7 +19,7 @@ import referenceRoutes from "./routes/references";
 import selfHealRoutes from "./routes/selfheal";
 import statusRoutes from "./routes/statuses";
 import errorRoutes, { purgeOldClientErrors } from "./routes/errors";
-import { purgeExpiredMessages, purgeExpiredPins } from "./routes/chat";
+import { purgeExpiredMessages, purgeExpiredPins, purgeExpiredViewOnce } from "./routes/chat";
 import pushRoutes from "./routes/push";
 import channelRoutes, { channelLandingPage } from "./routes/channels";
 import { purgeExpiredStatuses } from "./routes/statuses";
@@ -186,5 +186,8 @@ export default {
     // late is not a reminder.
     const reminders = await fireDueGroupReminders(env);
     console.log(JSON.stringify({ event: "group_reminders", ...reminders }));
+    // View-once: unopened items past 14 days lose their bytes; so do sealed uploads never sent.
+    const viewOnce = await purgeExpiredViewOnce(env);
+    console.log(JSON.stringify({ event: "view_once_purged", ...viewOnce }));
   },
 };

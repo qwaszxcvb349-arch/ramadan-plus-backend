@@ -38,6 +38,7 @@ The server refuses these combinations with `422 view_once_unsupported_type`:
 | `view_once=true` with a media file uploaded without `view_once=true` | the bytes were already readable through the normal route, so the seal would be a lie |
 | `view_once=true` without `media_id` | nothing to open |
 | the same sealed `media_id` sent twice | a view-once file belongs to exactly one message; a second send would hand a second recipient the same one-time item |
+| a sealed file sent **without** `view_once=true` | the bytes were sealed at upload, so sending it as an ordinary message would leave a bubble whose file nobody can fetch; the server answers `422 view_once_required` |
 
 View-once is independent of disappearing messages. A message may carry both: `view_once` seals the
 media and keeps the row after opening, `expires_at` removes the whole message when its timer runs
@@ -115,7 +116,8 @@ is the credential, which is what lets the client hand the URL straight to its me
 call: `200` with the bytes and the stored content type, `Cache-Control: no-store`. The bytes are
 deleted from storage before the response is returned, and the grant is marked redeemed. Every later
 call: `410 view_once_grant_used`, whether or not the first one succeeded in reaching the device. An
-expired grant: `410 view_once_grant_expired`. A grant minted for a message that has since expired:
+expired grant: `410 view_once_grant_expired`. A grant id that was never minted (or was swept away with
+the other expired grants): `404 not_found`. A grant minted for a message that has since expired:
 `410 view_once_expired`.
 
 After that the message row stays in the thread with `state: "opened"`. The client relabels it

@@ -26,6 +26,9 @@ export const errors = {
   unsupportedType: (message = "Unsupported media type.") => new ApiError("unsupported_media_type", 415, message),
   internal: () => new ApiError("internal", 500, "Unexpected server error."),
   unavailable: (code: string, message: string) => new ApiError(code, 503, message),
+  // A refusal whose code the client branches on. "Gone" is the honest status for a view-once item
+  // that has been opened: the resource existed, it was consumed, and it will not come back.
+  coded: (code: string, status: number, message: string) => new ApiError(code, status, message),
 };
 
 /**

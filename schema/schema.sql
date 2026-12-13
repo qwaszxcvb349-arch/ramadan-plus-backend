@@ -219,25 +219,7 @@ CREATE TABLE IF NOT EXISTS group_reminders (
 );
 CREATE INDEX IF NOT EXISTS ix_group_reminders_due ON group_reminders(scheduled_at);
 
--- Who opened a view-once item. The sender's receipt is built from these rows, filtered by each
--- opener's read-receipts setting, so an opener with receipts off leaves no disclosure behind.
-CREATE TABLE IF NOT EXISTS view_once_openings (
-  message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  opened_at  TEXT NOT NULL,
-  PRIMARY KEY (message_id, user_id)
-);
-CREATE TABLE IF NOT EXISTS view_once_grants (
-  id          TEXT PRIMARY KEY,
-  message_id  TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-  media_id    TEXT NOT NULL,
-  user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  created_at  TEXT NOT NULL,
-  expires_at  TEXT NOT NULL,
-  redeemed_at TEXT
-);
-CREATE INDEX IF NOT EXISTS ix_view_once_grants_message ON view_once_grants(message_id);
-CREATE INDEX IF NOT EXISTS ix_media_view_once ON media(view_once_state, view_once_expires_at);
+
 
 CREATE TABLE IF NOT EXISTS challenges (
   id            TEXT PRIMARY KEY,
@@ -869,3 +851,23 @@ CREATE TABLE IF NOT EXISTS channel_reports (
   created_at  TEXT NOT NULL,
   UNIQUE (channel_id, reporter_id)
 );
+
+-- Who opened a view-once item. The sender's receipt is built from these rows, filtered by each
+-- opener's read-receipts setting, so an opener with receipts off leaves no disclosure behind.
+CREATE TABLE IF NOT EXISTS view_once_openings (
+  message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  opened_at  TEXT NOT NULL,
+  PRIMARY KEY (message_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS view_once_grants (
+  id          TEXT PRIMARY KEY,
+  message_id  TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  media_id    TEXT NOT NULL,
+  user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at  TEXT NOT NULL,
+  expires_at  TEXT NOT NULL,
+  redeemed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_view_once_grants_message ON view_once_grants(message_id);
+CREATE INDEX IF NOT EXISTS ix_media_view_once ON media(view_once_state, view_once_expires_at);

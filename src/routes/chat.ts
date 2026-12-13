@@ -8,7 +8,8 @@ import { decodeCursor, encodeCursor, errors, nowIso, parseJson } from "../lib/ht
 import { newId } from "../lib/ids";
 import { notify } from "../lib/notify";
 import { enforceRateLimit } from "../lib/ratelimit";
-import { deleteMedia } from "../lib/storage";
+import { deleteMedia, getMedia } from "../lib/storage";
+import { VIEW_ONCE_GRANT_TTL_MS, VIEW_ONCE_TTL_MS, isViewOnceType, viewOnceView } from "../domain/viewOnce";
 import {
   areFriends,
   conversationMember,
@@ -109,6 +110,99 @@ async function mentionContext(
   return [mentions, await loadMentionUsers(c, env, mentions)];
 }
 
+/**
+ * The Opened receipt the sender is allowed to see, for a page of messages.
+ *
+ * Only messages this caller sent are asked about, because only the sender is told anything. An
+ * opener whose read receipts are off is dropped here, which is what keeps the sender from learning
+ * who opened the file when that person asked not to be disclosed. One query for the page.
+ */
+async function viewOnceReceipts(
+  env: Env,
+  rows: any[],
+  callerId: string,
+): Promise<Map<string, { opened_at: string; opened_by: string[] }>> {
+  const map = new Map<string, { opened_at: string; opened_by: string[] }>();
+  const ids = rows.filter((row) => row.view_once === 1 && row.sender_id === callerId).map((row) => row.id);
+  if (ids.length === 0) return map;
+  const placeholders = ids.map(() => "?").join(",");
+  const openings = await env.DB.prepare(
+    `SELECT o.message_id, o.user_id, o.opened_at, COALESCE(s.read_receipts, 1) AS read_receipts
+       FROM view_once_openings o
+       LEFT JOIN user_settings s ON s.user_id = o.user_id
+      WHERE o.message_id IN (${placeholders})
+      ORDER BY o.opened_at ASC`,
+  )
+    .bind(...ids)
+    .all<any>();
+  for (const row of openings.results ?? []) {
+    if (row.read_receipts === 0) continue;
+    const current = map.get(row.message_id);
+    if (current) current.opened_by.push(row.user_id);
+    else map.set(row.message_id, { opened_at: row.opened_at, opened_by: [row.user_id] });
+  }
+  return map;
+}
+
+/**
+ * The message each reply on this page quotes, in one query.
+ *
+ * A quote of a view-once message is stripped before it leaves here: no media id, no url, only the
+ * caption, the dimensions, the mime type and the flag. A quote is a reference to a message, not a
+ * second copy of the file, and that has to hold even after the bytes are gone.
+ */
+async function quoteContext(c: Context<App>, env: Env, rows: any[]): Promise<Map<string, any>> {
+  const map = new Map<string, any>();
+  const ids = [...new Set(rows.map((row) => row.reply_to_message_id).filter(Boolean))].slice(0, 100);
+  if (ids.length === 0) return map;
+  const placeholders = ids.map(() => "?").join(",");
+  const quoted = await env.DB.prepare(
+    `SELECT m.id, m.type, m.body, m.sender_id, m.deleted_at, m.view_once, u.display_name,
+            md.id AS media_id, md.kind AS media_kind, md.mime_type AS media_mime,
+            md.width AS media_width, md.height AS media_height
+       FROM messages m
+       LEFT JOIN users u ON u.id = m.sender_id
+       LEFT JOIN media md ON md.id = m.media_id
+      WHERE m.id IN (${placeholders})`,
+  )
+    .bind(...ids)
+    .all<any>();
+  for (const row of quoted.results ?? []) {
+    if (row.deleted_at) continue;
+    const viewOnce = row.view_once === 1;
+    map.set(row.id, {
+      message_id: row.id,
+      type: row.type,
+      sender: { user_id: row.sender_id ?? null, display_name: row.sender_id ? (row.display_name ?? null) : null },
+      body: row.body ?? null,
+      view_once: viewOnce,
+      media: row.media_id
+        ? viewOnce
+          ? {
+              kind: row.media_kind,
+              mime_type: row.media_mime,
+              width: row.media_width ?? null,
+              height: row.media_height ?? null,
+            }
+          : {
+              id: row.media_id,
+              url: mediaUrl(c, row.media_id),
+              kind: row.media_kind,
+              mime_type: row.media_mime,
+              width: row.media_width ?? null,
+              height: row.media_height ?? null,
+            }
+        : null,
+    });
+  }
+  return map;
+}
+
+/** Everything serializeMessage needs about a page of rows, in two queries at most. */
+async function messageExtras(c: Context<App>, env: Env, rows: any[]) {
+  return { viewOnce: await viewOnceReceipts(env, rows, auth(c).user.id), quotes: await quoteContext(c, env, rows) };
+}
+
 async function serializeMessage(
   c: Context<App>,
   env: Env,
@@ -116,6 +210,7 @@ async function serializeMessage(
   reactions?: Map<string, ReactionSummary[]>,
   mentions?: Map<string, string[]>,
   mentionUsers?: Map<string, MentionUser>,
+  extras?: { viewOnce?: Map<string, { opened_at: string; opened_by: string[] }>; quotes?: Map<string, any> },
 ) {
   return {
     id: row.id,
@@ -137,6 +232,20 @@ async function serializeMessage(
       : null,
     metadata: row.metadata ? JSON.parse(row.metadata) : {},
     reply_to_message_id: row.reply_to_message_id,
+    // The quote itself, resolved for a whole page in one query. A quote of a view-once message
+    // carries the caption, dimensions and the flag and never a way to fetch the file.
+    reply_to: row.reply_to_message_id ? (extras?.quotes?.get(row.reply_to_message_id) ?? null) : null,
+    // Null unless this message carries the view-once flag. The state is the server's truth about
+    // the bytes; the receipt inside it is what the sender is allowed to know.
+    view_once:
+      row.view_once === 1
+        ? viewOnceView(
+            row,
+            auth(c).user.id,
+            new Date(),
+            extras?.viewOnce?.get(row.id) ?? null,
+          )
+        : null,
     // The ids, from message_mentions. A mention is a link to a person, so it survives a rename of
     // that person or of the group; the words the person typed are in `body` and are untouched.
     mentions: mentions?.get(row.id) ?? [],
@@ -162,7 +271,8 @@ async function serializeMessage(
 // nothing, which is the exact failure this table was rebuilt to prevent.
 const MESSAGE_SELECT = `
   SELECT m.*, u.display_name, u.avatar_media_id,
-         md.kind AS media_kind, md.mime_type AS media_mime
+         md.kind AS media_kind, md.mime_type AS media_mime,
+         md.view_once_state, md.view_once_expires_at, md.view_once_opened_at, md.view_once_opened_by
     FROM messages m
     LEFT JOIN users u ON u.id = m.sender_id
     LEFT JOIN media md ON md.id = m.media_id
@@ -459,7 +569,7 @@ chat.get("/conversations", requireAuth, async (c) => {
       // The caller's own rights in this group, already resolved; null in a direct chat, which has
       // no group and no roles.
       group_permissions: row.type === "group" && row.group_id ? permissions.get(row.group_id) ?? null : null,
-      last_message: last ? await serializeMessage(c, c.env, last, undefined, ...(await mentionContext(c, c.env, [last]))) : null,
+      last_message: last ? await serializeMessage(c, c.env, last, undefined, ...(await mentionContext(c, c.env, [last])), await messageExtras(c, c.env, [last])) : null,
       unread_count: unread?.n ?? 0,
       my_last_read_seq: row.last_read_seq,
       muted: (row.muted ?? 0) === 1,
@@ -563,7 +673,8 @@ chat.get("/conversations/:id/messages", requireAuth, async (c) => {
   const mentions = await mentionsFor(c.env, page.map((row: any) => row.id));
   const mentionUsers = await loadMentionUsers(c, c.env, mentions);
   const items = [];
-  for (const row of page) items.push(await serializeMessage(c, c.env, row, reactions, mentions, mentionUsers));
+  const pageExtras = await messageExtras(c, c.env, page);
+  for (const row of page) items.push(await serializeMessage(c, c.env, row, reactions, mentions, mentionUsers, pageExtras));
   const hasMore = rows.results.length > limit;
   return c.json({ items, next_cursor: hasMore ? encodeCursor({ seq: items[items.length - 1]?.seq }) : null });
 });
@@ -595,7 +706,7 @@ async function pinsFor(c: Context<App>, env: Env, conversationId: string, userId
     // than showing as an empty card.
     if (!message) continue;
     items.push({
-      message: await serializeMessage(c, env, message, undefined, ...(await mentionContext(c, env, [message]))),
+      message: await serializeMessage(c, env, message, undefined, ...(await mentionContext(c, env, [message])), await messageExtras(c, env, [message])),
       pinned_at: row.pinned_at,
       expires_at: row.expires_at,
       pinned_by: row.pinned_by_name ?? null,
@@ -774,7 +885,7 @@ chat.get("/search/messages", requireAuth, async (c) => {
     }
     items.push({
       // The same Message object the thread returns, so one row model renders both.
-      ...(await serializeMessage(c, c.env, row, undefined, mentions, mentionUsers)),
+      ...(await serializeMessage(c, c.env, row, undefined, mentions, mentionUsers, await messageExtras(c, c.env, [row]))),
       // Where it was found, and the matched words with [] around them.
       conversation: {
         id: row.conversation_id,
@@ -812,7 +923,8 @@ chat.get("/conversations/:id/search", requireAuth, async (c) => {
   const mentions = await mentionsFor(c.env, rows.results.map((row: any) => row.id));
   const mentionUsers = await loadMentionUsers(c, c.env, mentions);
   const items = [];
-  for (const row of rows.results) items.push(await serializeMessage(c, c.env, row, undefined, mentions, mentionUsers));
+  const searchExtras = await messageExtras(c, c.env, rows.results);
+  for (const row of rows.results) items.push(await serializeMessage(c, c.env, row, undefined, mentions, mentionUsers, searchExtras));
   return c.json({ items, next_cursor: null });
 });
 
@@ -845,6 +957,8 @@ chat.post("/conversations/:id/messages", requireAuth, async (c) => {
       // The people this message @mentions, as ids. Optional, so an older app that knows nothing
       // about mentions keeps sending exactly what it sent before.
       mentions: z.array(z.string().min(1).max(40)).max(50).optional(),
+      // Seal the media: openable exactly once by a recipient, never by the sender, gone after that.
+      view_once: z.boolean().optional(),
     }),
   );
 
@@ -883,10 +997,50 @@ chat.post("/conversations/:id/messages", requireAuth, async (c) => {
     throw errors.validation({ media_id: "This message type needs media_id." });
   }
   if (body.media_id) {
-    const media = await c.env.DB.prepare(`SELECT id, owner_id FROM media WHERE id = ?`)
+    const media = await c.env.DB.prepare(`SELECT id, owner_id, view_once_state FROM media WHERE id = ?`)
       .bind(body.media_id)
-      .first<{ id: string; owner_id: string }>();
+      .first<{ id: string; owner_id: string; view_once_state: string | null }>();
     if (!media || media.owner_id !== user.id) throw errors.validation({ media_id: "Unknown media." });
+
+    // The seal and the flag have to agree, in both directions. A file uploaded as view-once but
+    // sent as an ordinary message would have been readable through the normal media route, which
+    // makes the seal a lie; an ordinary file sent as view-once has bytes the sender could still
+    // fetch.
+    if (body.view_once) {
+      if (!isViewOnceType(body.type)) {
+        throw errors.coded(
+          "view_once_unsupported_type",
+          422,
+          "Only an image or a video can be sent as view-once.",
+        );
+      }
+      if (media.view_once_state !== "sealed") {
+        throw errors.coded(
+          "view_once_media_not_sealed",
+          422,
+          "That file was not uploaded as view-once, so its bytes are already readable.",
+        );
+      }
+      const alreadySent = await c.env.DB.prepare(`SELECT 1 AS ok FROM messages WHERE media_id = ? LIMIT 1`)
+        .bind(media.id)
+        .first();
+      if (alreadySent) {
+        throw errors.coded(
+          "view_once_media_already_sent",
+          409,
+          "A view-once file belongs to one message. Upload it again to send it again.",
+        );
+      }
+    } else if (media.view_once_state === "sealed") {
+      throw errors.coded(
+        "view_once_required",
+        422,
+        "That file was uploaded as view-once. Send it with view_once true, or upload it again.",
+      );
+    }
+  }
+  if (body.view_once && !body.media_id) {
+    throw errors.coded("view_once_unsupported_type", 422, "A view-once message needs a file.");
   }
 
   // Mentions are resolved against the conversation's members before anything is stored, so a
@@ -911,7 +1065,7 @@ chat.post("/conversations/:id/messages", requireAuth, async (c) => {
     .bind(conversation.id, user.id, body.client_id)
     .first<any>();
   if (existing) {
-    return c.json(await serializeMessage(c, c.env, existing, undefined, ...(await mentionContext(c, c.env, [existing]))));
+    return c.json(await serializeMessage(c, c.env, existing, undefined, ...(await mentionContext(c, c.env, [existing])), await messageExtras(c, c.env, [existing])));
   }
 
   const id = newId();
@@ -932,8 +1086,8 @@ chat.post("/conversations/:id/messages", requireAuth, async (c) => {
   await c.env.DB.batch([
     c.env.DB.prepare(
       `INSERT INTO messages (id, conversation_id, seq, sender_id, type, body, media_id, metadata,
-                             reply_to_message_id, client_id, created_at, expires_at)
-       SELECT ?1, ?2, COALESCE(MAX(seq), 0) + 1, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11
+                             reply_to_message_id, client_id, created_at, expires_at, view_once)
+       SELECT ?1, ?2, COALESCE(MAX(seq), 0) + 1, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12
          FROM messages WHERE conversation_id = ?2`,
     ).bind(
       id,
@@ -947,7 +1101,18 @@ chat.post("/conversations/:id/messages", requireAuth, async (c) => {
       body.client_id,
       now,
       expiresAt,
+      body.view_once ? 1 : 0,
     ),
+    // The 14 days run from the moment of sending, not from the upload: an item that sat unsent for
+    // a week still gets its full fortnight in the recipient's thread.
+    ...(body.view_once && body.media_id
+      ? [
+          c.env.DB.prepare(`UPDATE media SET view_once_expires_at = ? WHERE id = ?`).bind(
+            new Date(Date.now() + VIEW_ONCE_TTL_MS).toISOString(),
+            body.media_id,
+          ),
+        ]
+      : []),
     ...mentions.map((mentionedId) =>
       c.env.DB.prepare(
         `INSERT OR IGNORE INTO message_mentions (message_id, user_id, conversation_id, created_at)
@@ -961,11 +1126,189 @@ chat.post("/conversations/:id/messages", requireAuth, async (c) => {
 
   await c.env.DB.prepare(`UPDATE conversations SET last_message_at = ? WHERE id = ?`).bind(now, conversation.id).run();
 
-  const message = await serializeMessage(c, c.env, stored, undefined, ...(await mentionContext(c, c.env, [stored])));
+  const message = await serializeMessage(c, c.env, stored, undefined, ...(await mentionContext(c, c.env, [stored])), await messageExtras(c, c.env, [stored]));
   const memberIds = await conversationMemberIds(c.env, conversation.id);
   notify(c, c.env, memberIds, "message.new", message);
   return c.json(message, 201);
 });
+
+/**
+ * Open a view-once item: the only call that mints a way to the bytes.
+ *
+ * The claim is a conditional UPDATE on the media row, so two devices racing produce one winner and
+ * one 410 - the database decides, not the order the requests happened to arrive in.
+ */
+chat.post("/messages/:id/view-once/open", requireAuth, async (c) => {
+  const { user } = auth(c);
+  const id = c.req.param("id");
+  const row = await c.env.DB.prepare(
+    `SELECT m.id, m.conversation_id, m.sender_id, m.view_once,
+            md.id AS media_id, md.kind, md.mime_type, md.byte_size, md.r2_key,
+            md.view_once_state, md.view_once_expires_at
+       FROM messages m LEFT JOIN media md ON md.id = m.media_id
+      WHERE m.id = ?`,
+  )
+    .bind(id)
+    .first<any>();
+  if (!row || row.view_once !== 1 || !row.media_id) throw errors.notFound();
+  if (!(await conversationMember(c.env, row.conversation_id, user.id))) throw errors.notFound();
+  if (row.sender_id === user.id) {
+    throw errors.coded(
+      "view_once_sender_cannot_open",
+      403,
+      "You cannot open view-once media you sent. Upload it again to send it again.",
+    );
+  }
+  const now = nowIso();
+  if (row.view_once_state === "opened") {
+    throw errors.coded("view_once_already_opened", 410, "This view-once item has already been opened.");
+  }
+  const pastDue = !!row.view_once_expires_at && row.view_once_expires_at <= now;
+  if (row.view_once_state === "expired" || pastDue) {
+    if (pastDue && row.view_once_state === "sealed") {
+      // The sweep may not have reached it yet. Expire it here rather than serve a stale item.
+      await deleteMedia(c.env, row.r2_key);
+      await c.env.DB.prepare(`UPDATE media SET view_once_state = 'expired' WHERE id = ? AND view_once_state = 'sealed'`)
+        .bind(row.media_id)
+        .run();
+    }
+    throw errors.coded("view_once_expired", 410, "This view-once item expired before it was opened.");
+  }
+
+  const claimed = await c.env.DB.prepare(
+    `UPDATE media SET view_once_state = 'opened', view_once_opened_at = ?, view_once_opened_by = ?
+      WHERE id = ? AND view_once_state = 'sealed'`,
+  )
+    .bind(now, user.id, row.media_id)
+    .run();
+  if ((claimed.meta?.changes ?? 0) !== 1) {
+    throw errors.coded("view_once_already_opened", 410, "This view-once item has already been opened.");
+  }
+
+  const grant = newId();
+  const grantExpiresAt = new Date(Date.now() + VIEW_ONCE_GRANT_TTL_MS).toISOString();
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `INSERT INTO view_once_grants (id, message_id, media_id, user_id, created_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).bind(grant, row.id, row.media_id, user.id, now, grantExpiresAt),
+    c.env.DB.prepare(`INSERT OR IGNORE INTO view_once_openings (message_id, user_id, opened_at) VALUES (?, ?, ?)`).bind(
+      row.id,
+      user.id,
+      now,
+    ),
+  ]);
+
+  // The Opened receipt, and the same read-receipts rule the rest of chat uses: an opener who has
+  // receipts off is not disclosed to anybody.
+  const settings = await c.env.DB.prepare(`SELECT read_receipts FROM user_settings WHERE user_id = ?`)
+    .bind(user.id)
+    .first<{ read_receipts: number }>();
+  if (settings?.read_receipts !== 0) {
+    const memberIds = await conversationMemberIds(c.env, row.conversation_id);
+    notify(
+      c,
+      c.env,
+      memberIds.filter((memberId) => memberId !== user.id),
+      "message.view_once_opened",
+      { conversation_id: row.conversation_id, message_id: row.id, user_id: user.id, opened_at: now },
+    );
+  }
+
+  return c.json({
+    grant,
+    url: `${new URL(c.req.url).origin}/v1/view-once/${grant}`,
+    kind: row.kind,
+    mime_type: row.mime_type,
+    byte_size: row.byte_size,
+    expires_at: grantExpiresAt,
+    opened_at: now,
+  });
+});
+
+/**
+ * Redeem a grant: the one route that serves view-once bytes.
+ *
+ * No bearer token, because the grant is the credential and the client hands the URL straight to its
+ * media player. The redemption is claimed with a conditional UPDATE before a single byte is written,
+ * and the bytes are deleted before the response goes out: whoever gets them gets them once.
+ */
+chat.get("/view-once/:grant", async (c) => {
+  const grantId = c.req.param("grant");
+  const row = await c.env.DB.prepare(
+    `SELECT g.id, g.redeemed_at, g.expires_at AS grant_expires_at,
+            md.r2_key, md.mime_type, md.view_once_state, md.view_once_expires_at
+       FROM view_once_grants g JOIN media md ON md.id = g.media_id
+      WHERE g.id = ?`,
+  )
+    .bind(grantId)
+    .first<any>();
+  if (!row) throw errors.notFound();
+  const now = nowIso();
+  if (row.redeemed_at) {
+    throw errors.coded("view_once_grant_used", 410, "This view-once link has already been used.");
+  }
+  if (row.grant_expires_at <= now) {
+    throw errors.coded("view_once_grant_expired", 410, "This view-once link expired before it was used.");
+  }
+  if (row.view_once_state === "expired" || (row.view_once_expires_at && row.view_once_expires_at <= now)) {
+    throw errors.coded("view_once_expired", 410, "This view-once item expired before it was opened.");
+  }
+  const claimed = await c.env.DB.prepare(
+    `UPDATE view_once_grants SET redeemed_at = ? WHERE id = ? AND redeemed_at IS NULL`,
+  )
+    .bind(now, row.id)
+    .run();
+  if ((claimed.meta?.changes ?? 0) !== 1) {
+    throw errors.coded("view_once_grant_used", 410, "This view-once link has already been used.");
+  }
+  const object = await getMedia(c.env, row.r2_key, row.mime_type);
+  if (!object) {
+    throw errors.coded("view_once_expired", 410, "This view-once item is no longer available.");
+  }
+  await deleteMedia(c.env, row.r2_key);
+  const response = new Response(object.body, object);
+  response.headers.set("Cache-Control", "no-store");
+  return response;
+});
+
+/** Unopened items past their 14 days, and unsent sealed uploads, lose their bytes. */
+export async function purgeExpiredViewOnce(env: Env): Promise<{ expired: number; unsent: number; grants: number }> {
+  const now = nowIso();
+  let expired = 0;
+  let unsent = 0;
+  const due = await env.DB.prepare(
+    `SELECT id, r2_key FROM media
+      WHERE view_once_state = 'sealed' AND view_once_expires_at IS NOT NULL AND view_once_expires_at <= ?
+      LIMIT 200`,
+  )
+    .bind(now)
+    .all<{ id: string; r2_key: string }>();
+  for (const row of due.results ?? []) {
+    await deleteMedia(env, row.r2_key);
+    await env.DB.prepare(`UPDATE media SET view_once_state = 'expired' WHERE id = ? AND view_once_state = 'sealed'`)
+      .bind(row.id)
+      .run();
+    expired += 1;
+  }
+  // An upload that was sealed and never sent has no message to keep it honest: the bytes and the
+  // row both go, which also gives the owner their quota back.
+  const abandoned = await env.DB.prepare(
+    `SELECT id, r2_key FROM media
+      WHERE view_once_state = 'sealed' AND view_once_expires_at IS NULL AND created_at <= ?
+        AND id NOT IN (SELECT media_id FROM messages WHERE media_id IS NOT NULL)
+      LIMIT 200`,
+  )
+    .bind(new Date(Date.now() - VIEW_ONCE_TTL_MS).toISOString())
+    .all<{ id: string; r2_key: string }>();
+  for (const row of abandoned.results ?? []) {
+    await deleteMedia(env, row.r2_key);
+    await env.DB.prepare(`DELETE FROM media WHERE id = ?`).bind(row.id).run();
+    unsent += 1;
+  }
+  const grants = await env.DB.prepare(`DELETE FROM view_once_grants WHERE expires_at <= ?`).bind(now).run();
+  return { expired, unsent, grants: grants.meta?.changes ?? 0 };
+}
 
 chat.post("/conversations/:id/read", requireAuth, async (c) => {
   const { user, conversation } = await requireMember(c, c.req.param("id"));
