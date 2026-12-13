@@ -42,8 +42,9 @@ A test suite passing is not a substitute for a live call, and this file never pr
 | forward with a forwarded marker | not proven | not built |
 | starred messages | not proven | not built |
 | documents and a general file kind | not proven | not built |
-| reports: row recorded | sandbox | route exists, never exercised live |
-| reports: state, snapshot, owner-only queue | not proven | being built |
+| reports: snapshot of the reported message | live | 9 numbered live calls; the snapshot survived the sender deleting the message |
+| reports: owner-only queue, status change | live | same run: owner 200, everybody else 404, `actioned` recorded with who and when |
+| reports: queue disabled when no owner is set | live | same run, step 1: `503 reports_queue_disabled` |
 | push: FCM credential accepted | live | Google answered `UNREGISTERED` for a fake token, which only a valid credential produces |
 | push: a real notification on a real phone | **not proven** | no phone has ever registered a token; `push_tokens` has had zero rows |
 | AI assistant: answers, declines, cap | sandbox | test suite only; no live model call recorded |
