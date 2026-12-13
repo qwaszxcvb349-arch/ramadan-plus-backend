@@ -233,17 +233,26 @@ chat.delete("/messages/:id/reactions", requireAuth, async (c) => {
 
 chat.get("/conversations", requireAuth, async (c) => {
   const { user } = auth(c);
+  // The archived section asks for itself: `?archived=1` returns the archived conversations, and
+  // `?include_archived=1` returns both. Without either, the list is the unarchived ones, and a
+  // hidden conversation stays out of all three until something newer arrives.
+  const archivedParam = (c.req.query("archived") ?? "").toLowerCase();
+  const includeArchived = ["1", "true", "yes"].includes((c.req.query("include_archived") ?? "").toLowerCase());
+  const archivedView = ["1", "true", "yes"].includes(archivedParam) ? "only" : includeArchived ? "include" : "exclude";
   const rows = await c.env.DB.prepare(
     // A conversation this person hid is not in their list, until something newer than the moment
     // they hid it arrives. The membership row stays, so the thread still opens and nothing is lost.
-    `SELECT c.*, cm.last_read_seq FROM conversations c
+    `SELECT c.*, cm.last_read_seq, cm.muted, cm.archived_at, cm.pinned_at FROM conversations c
        JOIN conversation_members cm ON cm.conversation_id = c.id AND cm.user_id = ?1
-      WHERE cm.hidden_at IS NULL
-         OR (c.last_message_at IS NOT NULL AND c.last_message_at > cm.hidden_at)
-      ORDER BY COALESCE(c.last_message_at, c.created_at) DESC
+      WHERE (cm.hidden_at IS NULL
+             OR (c.last_message_at IS NOT NULL AND c.last_message_at > cm.hidden_at))
+        AND (CASE ?2 WHEN 'only' THEN cm.archived_at IS NOT NULL
+                     WHEN 'include' THEN 1
+                     ELSE cm.archived_at IS NULL END)
+      ORDER BY cm.pinned_at IS NOT NULL DESC, COALESCE(c.last_message_at, c.created_at) DESC
       LIMIT 50`,
   )
-    .bind(user.id)
+    .bind(user.id, archivedView)
     .all<any>();
   const items = [];
   for (const row of rows.results) {
@@ -264,6 +273,9 @@ chat.get("/conversations", requireAuth, async (c) => {
       last_message: last ? await serializeMessage(c, c.env, last) : null,
       unread_count: unread?.n ?? 0,
       my_last_read_seq: row.last_read_seq,
+      muted: (row.muted ?? 0) === 1,
+      archived: row.archived_at != null,
+      pinned: row.pinned_at != null,
       last_message_at: row.last_message_at,
       created_at: row.created_at,
     });
@@ -302,9 +314,11 @@ async function conversationView(c: Context<App>, conversationId: string) {
   )
     .bind(conversationId)
     .all<any>();
-  const mine = await c.env.DB.prepare(`SELECT last_read_seq FROM conversation_members WHERE conversation_id = ? AND user_id = ?`)
+  const mine = await c.env.DB.prepare(
+    `SELECT last_read_seq, muted, archived_at, pinned_at FROM conversation_members WHERE conversation_id = ? AND user_id = ?`,
+  )
     .bind(conversationId, user.id)
-    .first<{ last_read_seq: number }>();
+    .first<{ last_read_seq: number; muted: number; archived_at: string | null; pinned_at: string | null }>();
   return {
     id: conversation.id,
     type: conversation.type,
@@ -320,6 +334,11 @@ async function conversationView(c: Context<App>, conversationId: string) {
     last_message: null,
     unread_count: 0,
     my_last_read_seq: mine?.last_read_seq ?? 0,
+    // This member's own view of the conversation, always booleans: the app draws a state it can
+    // reload, and a row that predates the columns reads as false rather than null.
+    muted: (mine?.muted ?? 0) === 1,
+    archived: mine?.archived_at != null,
+    pinned: mine?.pinned_at != null,
     created_at: conversation.created_at,
   };
 }

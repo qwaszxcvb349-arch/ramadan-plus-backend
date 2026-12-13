@@ -231,3 +231,43 @@ describe("conversation settings, unread and reactions", () => {
     expect((await api(`/messages/${messageId}/reactions`, { method: "PUT", token: stranger.token, body: { emoji: "👍" } })).status).toBe(404);
   });
 });
+
+describe("the settings read back", () => {
+  it("returns muted, archived and pinned as booleans on the conversation and on every list row", async () => {
+    const a = await newUser("أ");
+    const b = await newUser("ب");
+    const { conversationId } = await befriend(a, b);
+    await api(`/conversations/${conversationId}/settings`, { method: "PATCH", token: a.token, body: { muted: true, archived: true, pinned: true } });
+
+    const one = await api(`/conversations/${conversationId}`, { token: a.token });
+    expect(one.body).toMatchObject({ muted: true, archived: true, pinned: true });
+
+    // Archived conversations leave the default list but come back when the client asks for them.
+    const normal = await api("/conversations", { token: a.token });
+    expect(normal.body.items.map((item: any) => item.id)).not.toContain(conversationId);
+    const archivedOnly = await api("/conversations?archived=1", { token: a.token });
+    const row = archivedOnly.body.items.find((item: any) => item.id === conversationId);
+    expect(row).toMatchObject({ muted: true, archived: true, pinned: true });
+    const both = await api("/conversations?include_archived=1", { token: a.token });
+    expect(both.body.items.map((item: any) => item.id)).toContain(conversationId);
+
+    // A row that predates the columns reads false, never null.
+    const theirs = await api(`/conversations/${conversationId}`, { token: b.token });
+    expect(theirs.body).toMatchObject({ muted: false, archived: false, pinned: false });
+  });
+
+  it("keeps reactions and the unread count on the same payload", async () => {
+    const a = await newUser("أ");
+    const b = await newUser("ب");
+    const { conversationId } = await befriend(a, b);
+    const sent = await api(`/conversations/${conversationId}/messages`, { token: a.token, body: { client_id: "readback-msg-1", type: "text", body: "مرحبا" } });
+    await api(`/messages/${sent.body.id}/reactions`, { method: "PUT", token: b.token, body: { emoji: "🤲" } });
+
+    const list = await api("/conversations", { token: b.token });
+    const row = list.body.items.find((item: any) => item.id === conversationId);
+    expect(row.unread_count).toBe(1);
+    expect(row.muted).toBe(false);
+    const messages = await api(`/conversations/${conversationId}/messages`, { token: b.token });
+    expect(messages.body.items[0].reactions).toEqual([{ emoji: "🤲", count: 1, mine: true }]);
+  });
+});
