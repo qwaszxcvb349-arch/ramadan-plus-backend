@@ -189,19 +189,43 @@ export interface HadithSource {
   credit: Credit;
 }
 
-export type GroundingSource = QuranSource | HadithSource;
+/**
+ * A surah fact: how many verses a surah has, where it was revealed, and which is the longest. Not
+ * scripture and not a hadith - a fact about the corpus itself, cited so the assistant can answer
+ * "how many ayat are in Al-Baqarah" with a number it did not invent.
+ */
+export interface SurahSource {
+  type: "surah";
+  id: string;
+  surah: number;
+  surah_name: string;
+  ayas: number;
+  place: string;
+  /** The reference as a person reads it: «سورة البقرة». */
+  reference_ar: string;
+  text: string;
+  source: string;
+  source_url: string;
+  notice: string;
+  credit: Credit;
+}
+
+export type GroundingSource = QuranSource | HadithSource | SurahSource;
 export type QuranHit = QuranSource & { matched: number };
 export type HadithHit = HadithSource & { matched: number };
+export type SurahHit = SurahSource & { matched: number };
 
 export interface SearchResult {
   tokens: string[];
   quran: QuranHit[];
   hadith: HadithHit[];
+  surah: SurahHit[];
 }
 
 export interface SearchOptions {
   quran?: number;
   hadith?: number;
+  surah?: number;
   /** Widen the candidate pool before scoring. Defaults are sized for one prompt. */
   pool?: number;
   /**
@@ -233,7 +257,7 @@ const FILLED_BY_MIX = 4;
 
 // Eight of each: enough that a verse matching one rare term but ranking low is still in front of
 // the model, and small enough that a grounded prompt stays around 1,500 tokens.
-const DEFAULT_LIMITS = { quran: 12, hadith: 12, pool: 40 };
+const DEFAULT_LIMITS = { quran: 12, hadith: 12, surah: 4, pool: 40 };
 
 /** How many extra sources coverage may add on top of the ranked list. */
 const COVERAGE_EXTRA = 5;
@@ -323,12 +347,12 @@ async function corpusDocs(env: Env): Promise<number> {
 
 async function searchKind(
   env: Env,
-  kind: "quran" | "hadith",
+  kind: "quran" | "hadith" | "surah",
   tokens: string[],
   weights: Map<string, number>,
   limit: number,
   pool: number,
-): Promise<(QuranHit | HadithHit)[]> {
+): Promise<(QuranHit | HadithHit | SurahHit)[]> {
   const match = ftsQuery(tokens);
   if (!match) return [];
   const candidates = await env.DB.prepare(
@@ -426,18 +450,19 @@ async function searchKind(
   if (!selected.length) return [];
 
   const placeholders = selected.map(() => "?").join(",");
-  const table = kind === "quran" ? "grounding_quran" : "grounding_hadith";
+  const table = kind === "quran" ? "grounding_quran" : kind === "hadith" ? "grounding_hadith" : "grounding_surah";
   const rows = await env.DB.prepare(`SELECT * FROM ${table} WHERE id IN (${placeholders})`)
     .bind(...selected.map((row) => row.id))
     .all<any>();
   const byId = new Map<string, any>((rows.results ?? []).map((row) => [row.id, row]));
 
-  const hits: (QuranHit | HadithHit)[] = [];
+  const hits: (QuranHit | HadithHit | SurahHit)[] = [];
   for (const entry of selected) {
     const row = byId.get(entry.id);
     if (!row) continue;
     if (kind === "quran") hits.push({ ...rowToQuran(row), matched: entry.matched });
-    else hits.push({ ...rowToHadith(row), matched: entry.matched });
+    else if (kind === "hadith") hits.push({ ...rowToHadith(row), matched: entry.matched });
+    else hits.push({ ...rowToSurah(row), matched: entry.matched });
   }
   return hits;
 }
@@ -449,10 +474,11 @@ async function searchKind(
  */
 export async function searchGrounding(env: Env, question: string, options: SearchOptions = {}): Promise<SearchResult> {
   const tokens = queryTokens(question);
-  if (!tokens.length) return { tokens, quran: [], hadith: [] };
+  if (!tokens.length) return { tokens, quran: [], hadith: [], surah: [] };
   const limits = {
     quran: options.quran ?? DEFAULT_LIMITS.quran,
     hadith: options.hadith ?? DEFAULT_LIMITS.hadith,
+    surah: options.surah ?? DEFAULT_LIMITS.surah,
     pool: options.pool ?? DEFAULT_LIMITS.pool,
   };
   const weights = await termWeights(env, tokens);
@@ -463,6 +489,8 @@ export async function searchGrounding(env: Env, question: string, options: Searc
   const lexical = Promise.all([
     searchKind(env, "quran", tokens, weights, limits.quran, limits.pool),
     searchKind(env, "hadith", tokens, weights, limits.hadith, limits.pool),
+    // Surah facts are looked up, never embedded: there are 114 of them and they are a table.
+    searchKind(env, "surah", tokens, weights, limits.surah, limits.pool),
   ]);
 
   // Meaning first: the embedding reorders the lexical candidates and adds the ones the index
@@ -476,11 +504,12 @@ export async function searchGrounding(env: Env, question: string, options: Searc
         vectorRank(env, "hadith", tokens, vector, limits.hadith, limits.pool),
       ]);
       if (vectorQuran.hits.length || vectorHadith.hits.length) {
-        const [lexicalQuran, lexicalHadith] = await lexical;
+        const [lexicalQuran, lexicalHadith, lexicalSurah] = await lexical;
         return {
           tokens,
           quran: mergeRanked(lexicalQuran as QuranHit[], vectorQuran, limits.quran) as QuranHit[],
           hadith: mergeRanked(lexicalHadith as HadithHit[], vectorHadith, limits.hadith) as HadithHit[],
+          surah: lexicalSurah as SurahHit[],
         };
       }
     } catch (error) {
@@ -490,8 +519,8 @@ export async function searchGrounding(env: Env, question: string, options: Searc
     }
   }
 
-  const [quran, hadith] = await lexical;
-  return { tokens, quran: quran as QuranHit[], hadith: hadith as HadithHit[] };
+  const [quran, hadith, surah] = await lexical;
+  return { tokens, quran: quran as QuranHit[], hadith: hadith as HadithHit[], surah: surah as SurahHit[] };
 }
 
 /** What the vector stage produced: the candidates it would show, and how close each one is. */
@@ -601,11 +630,31 @@ async function vectorRank(
 
 /** One stored reference by id, for rendering a source the app already has. */
 export async function getGroundingSource(env: Env, id: string): Promise<GroundingSource | null> {
-  if (!/^[qh]:[\w:]+$/.test(id)) return null;
-  const table = id.startsWith("q:") ? "grounding_quran" : "grounding_hadith";
+  if (!/^[qhs]:[\w:]+$/.test(id)) return null;
+  const table = id.startsWith("q:") ? "grounding_quran" : id.startsWith("h:") ? "grounding_hadith" : "grounding_surah";
   const row = await env.DB.prepare(`SELECT * FROM ${table} WHERE id = ?`).bind(id).first<any>();
   if (!row) return null;
-  return id.startsWith("q:") ? rowToQuran(row) : rowToHadith(row);
+  if (id.startsWith("q:")) return rowToQuran(row);
+  if (id.startsWith("h:")) return rowToHadith(row);
+  return rowToSurah(row);
+}
+
+/** One row of grounding_surah, in the same shape as the other two kinds. */
+export function rowToSurah(row: any): SurahSource {
+  return {
+    type: "surah",
+    id: row.id,
+    surah: row.surah,
+    surah_name: row.name_ar,
+    ayas: row.ayas,
+    place: row.place ?? "",
+    reference_ar: `سورة ${row.name_ar}`,
+    text: row.text,
+    source: row.source,
+    source_url: row.source_url,
+    notice: row.notice,
+    credit: { required: true, label: row.source, url: row.source_url, notice: row.notice },
+  };
 }
 
 export interface ModelAnswer {

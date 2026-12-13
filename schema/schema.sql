@@ -919,3 +919,17 @@ CREATE TABLE IF NOT EXISTS starred_messages (
 );
 CREATE INDEX IF NOT EXISTS ix_starred_user ON starred_messages(user_id, starred_at);
 CREATE INDEX IF NOT EXISTS ix_starred_message ON starred_messages(message_id);
+
+-- Surah facts as a grounded source kind. See migrations/0031_surah_facts.sql.
+CREATE TABLE IF NOT EXISTS grounding_surah (
+  id          TEXT PRIMARY KEY,
+  surah       INTEGER NOT NULL UNIQUE,
+  name_ar     TEXT NOT NULL,
+  ayas        INTEGER NOT NULL,
+  place       TEXT NOT NULL DEFAULT '',
+  text        TEXT NOT NULL,
+  search_text TEXT NOT NULL,
+  source      TEXT NOT NULL,
+  source_url  TEXT NOT NULL,
+  notice      TEXT NOT NULL
+);

@@ -341,7 +341,9 @@ export function parseModelJson(raw: string): unknown {
  */
 export async function answerQuestion(env: any, question: string, history: Turn[]): Promise<AnswerPayload> {
   const found = await searchGrounding(env, question);
-  const candidates: GroundingSource[] = [...found.quran, ...found.hadith];
+  // Surah facts first: when somebody asks how many ayat a surah has, the fact is the answer and the
+  // verses are noise.
+  const candidates: GroundingSource[] = [...found.surah, ...found.quran, ...found.hadith];
   const shown = candidates.map((source) => source.id);
   // The log line that makes a decline diagnosable from the outside: what retrieval offered, and
   // what the model did with it. Without it, "the corpus does not cover this" and "our search

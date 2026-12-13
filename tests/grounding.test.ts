@@ -309,7 +309,9 @@ describe("the guard", () => {
   it("accepts an honest decline with no sources", async () => {
     const decline = "مالقيتش مصدر ثابت أقدر أرجع له في المسألة دي.";
     const outcome = await verifyGroundedAnswer(env, { answer: decline, cites: [], insufficient: true });
-    expect(outcome).toEqual({ ok: true, answer: decline, sources: [] });
+    // `refusal: true` is the flag the assistant turns into status "declined": the answer is a
+    // refusal, and it carries no sources by construction.
+    expect(outcome).toEqual({ ok: true, answer: decline, sources: [], refusal: true });
   });
 });
 
