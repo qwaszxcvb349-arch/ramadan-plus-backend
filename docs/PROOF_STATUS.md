@@ -41,10 +41,11 @@ A test suite passing is not a substitute for a live call, and this file never pr
 | calls: media between two phones | **not proven** | no WebRTC stack in the sandbox and one egress address; the SDP and ICE in the proof were hand-written payloads the server relayed |
 | calls: relay fallback over Durable Objects | live | live run: too-soon refused, 6-second request recorded, a frame crossed each way, an outsider refused, both sockets closed on hangup |
 | calls: the relay carrying real audio | not proven | the frames in the live run were strings, not an Opus stream from a phone |
-| message edit | not proven | not built |
-| forward with a forwarded marker | not proven | not built |
-| starred messages | not proven | not built |
-| documents and a general file kind | not proven | not built |
+| message edit | live | live run: sender's edit 200 with `edited` and mentions, somebody else 403 |
+| forward with a forwarded marker | live | live run: forwarded to a third account, `forwarded: true`, `forward_count: 1` |
+| starred messages | live | live run: star survived the sender's delete, listed from the snapshot with `message_exists: false` |
+| documents and a general file kind | live | live run: PDF uploaded with its Arabic name, sent, downloaded as an attachment; over-size 413; unlisted type 415 |
+| documents: the 1 GB project wall | sandbox | the check exists and is tested, but reaching 1 GB live was not attempted |
 | reports: snapshot of the reported message | live | 9 numbered live calls; the snapshot survived the sender deleting the message |
 | reports: owner-only queue, status change | live | same run: owner 200, everybody else 404, `actioned` recorded with who and when |
 | reports: queue disabled when no owner is set | live | same run, step 1: `503 reports_queue_disabled` |

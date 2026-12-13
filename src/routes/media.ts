@@ -256,9 +256,16 @@ mediaRoutes.get("/media/:mediaId", requireAuth, async (c) => {
   const object = await getMedia(c.env, row.r2_key, row.mime_type);
   if (!object) throw errors.notFound();
   if (row.kind === "document" && row.filename) {
-    // A document downloads with the name it was sent under, and never renders inline.
+    // A document downloads with the name it was sent under, and never renders inline. The name is
+    // Arabic more often than not, and an HTTP header is bytes: the ASCII fallback keeps old clients
+    // working and RFC 5987 `filename*` is what actually carries the Arabic name through.
+    const safe = row.filename.replace(/["\\\r\n]/g, "");
+    const ascii = safe.replace(/[^\x20-\x7e]/g, "_");
     const response = new Response(object.body, object);
-    response.headers.set("Content-Disposition", `attachment; filename="${row.filename.replace(/"/g, "")}"`);
+    response.headers.set(
+      "Content-Disposition",
+      `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(safe)}`,
+    );
     return response;
   }
   return object;
