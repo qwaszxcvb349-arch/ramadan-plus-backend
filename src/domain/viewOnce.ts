@@ -12,8 +12,14 @@ export const VIEW_ONCE_GRANT_TTL_MS = 120 * 1000;
 
 export type ViewOnceState = "sealed" | "opened" | "expired";
 
-/** Message types that can be view-once. A sticker cannot: the client has no such type. */
-export const VIEW_ONCE_MESSAGE_TYPES = ["image", "video"] as const;
+/**
+ * Message types that can be view-once. A sticker cannot: the client has no such type.
+ *
+ * `image_once` and `video_once` are the same message as `image` and `video` with the seal set, and
+ * they are here so the type the client sends is the type the thread reads back: the bubble kind is
+ * copied from `type`, and a sealed photo that arrived as a plain `image` would draw as a normal one.
+ */
+export const VIEW_ONCE_MESSAGE_TYPES = ["image", "video", "image_once", "video_once"] as const;
 
 export function isViewOnceType(type: string): boolean {
   return (VIEW_ONCE_MESSAGE_TYPES as readonly string[]).includes(type);

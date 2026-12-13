@@ -28,6 +28,19 @@ Two fields, and they have to agree:
   file is not downloadable by anyone through `GET /v1/media/{id}` (see 6d.5).
 - On send: `POST /v1/conversations/{id}/messages` with `view_once=true`.
 
+**Or one field, for a client that would rather say it once.** `kind=image_once|video_once` on the
+upload and `type: "image_once"|"video_once"` on the send are the same thing with the flag derived
+server-side: the upload is sealed at birth, and the message is stored with the type the client sent
+and `view_once: 1`. The stored `type` is deliberately the once-type, because the thread copies `type`
+into the bubble kind - a sealed photo that came back as `type: "image"` would draw as an ordinary
+photo. The media row keeps the plain kind (`image` / `video`), because that is what decides the mime
+allow-list and how the bytes are served.
+
+Both spellings are accepted at once and are not exclusive; an app that sends `type: "image"` with
+`view_once: true` keeps working unchanged. What is refused is a once-type wrapped around the other
+kind of file: `type: "video_once"` with a sealed `image` answers `422 view_once_type_mismatch`, so a
+bubble can never claim to open something it is not.
+
 The server refuses these combinations with `422 view_once_unsupported_type`:
 
 | case | why |

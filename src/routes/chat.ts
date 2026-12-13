@@ -1013,6 +1013,10 @@ chat.post("/conversations/:id/messages", requireAuth, async (c) => {
         "text",
         "image",
         "video",
+        // The same two kinds with the seal set. The stored `type` is what the client sent, because
+        // the thread copies it into the bubble kind; `view_once` is derived below.
+        "image_once",
+        "video_once",
         "voice",
         "sticker",
         "document",
@@ -1063,15 +1067,20 @@ chat.post("/conversations/:id/messages", requireAuth, async (c) => {
       throw errors.forbidden("You can only message accepted friends.");
     }
   }
+  // `image_once` / `video_once` are `image` / `video` with the seal set. The flag is derived here so
+  // an app that still sends `type: "image"` plus `view_once: true` keeps working unchanged, and an
+  // app that only knows the once-types never has to send the flag at all.
+  const onceType = body.type === "image_once" ? "image" : body.type === "video_once" ? "video" : null;
+  if (onceType) body.view_once = true;
   if (typeof body.body === "string") body.body = body.body.trim();
   if (body.type === "text" && !body.body) throw errors.validation({ body: "Text messages need a body." });
-  if (["image", "video", "voice", "sticker", "document"].includes(body.type) && !body.media_id) {
+  if ((["image", "video", "voice", "sticker", "document"].includes(body.type) || onceType) && !body.media_id) {
     throw errors.validation({ media_id: "This message type needs media_id." });
   }
   if (body.media_id) {
-    const media = await c.env.DB.prepare(`SELECT id, owner_id, view_once_state FROM media WHERE id = ?`)
+    const media = await c.env.DB.prepare(`SELECT id, owner_id, kind, view_once_state FROM media WHERE id = ?`)
       .bind(body.media_id)
-      .first<{ id: string; owner_id: string; view_once_state: string | null }>();
+      .first<{ id: string; owner_id: string; kind: string; view_once_state: string | null }>();
     if (!media || media.owner_id !== user.id) throw errors.validation({ media_id: "Unknown media." });
 
     // The seal and the flag have to agree, in both directions. A file uploaded as view-once but
@@ -1079,6 +1088,15 @@ chat.post("/conversations/:id/messages", requireAuth, async (c) => {
     // makes the seal a lie; an ordinary file sent as view-once has bytes the sender could still
     // fetch.
     if (body.view_once) {
+      // The once-type and the file have to agree: `image_once` around a sealed video would draw a
+      // bubble that lies about what opens.
+      if (onceType && media.kind !== onceType) {
+        throw errors.coded(
+          "view_once_type_mismatch",
+          422,
+          `A ${body.type} message needs a ${onceType} file, and that file is a ${media.kind}.`,
+        );
+      }
       if (!isViewOnceType(body.type)) {
         throw errors.coded(
           "view_once_unsupported_type",

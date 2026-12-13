@@ -96,7 +96,13 @@ mediaRoutes.post("/media", requireAuth, async (c) => {
   } catch {
     throw errors.validation({ body: "Expected multipart/form-data." });
   }
-  const kind = String(form.get("kind") ?? "");
+  const requestedKind = String(form.get("kind") ?? "");
+  // `image_once` / `video_once` name the same file as `image` / `video` with the seal set at birth.
+  // The client that names the purpose that way does not have to also send `view_once=true`, and the
+  // media row keeps the plain kind because that is what decides the mime allow-list and serving.
+  const onceKind =
+    requestedKind === "image_once" ? "image" : requestedKind === "video_once" ? "video" : null;
+  const kind = onceKind ?? requestedKind;
   // `purpose=status` means this file belongs to a status: it is written with a 24-hour TTL and the
   // row records when it goes, so it cannot later be attached to a message that would outlive it.
   const purpose = String(form.get("purpose") ?? "message");
@@ -105,7 +111,7 @@ mediaRoutes.post("/media", requireAuth, async (c) => {
   }
   // A view-once upload is sealed at birth: from this moment the bytes are reachable only through a
   // single-use grant, and never through this route again.
-  const viewOnce = String(form.get("view_once") ?? "false") === "true";
+  const viewOnce = onceKind !== null || String(form.get("view_once") ?? "false") === "true";
   if (viewOnce && !["image", "video"].includes(kind)) {
     throw errors.coded("view_once_unsupported_type", 422, "Only an image or a video can be sealed as view-once.");
   }
@@ -113,7 +119,9 @@ mediaRoutes.post("/media", requireAuth, async (c) => {
     throw errors.validation({ view_once: "A status cannot be view-once." });
   }
   const rule = ALLOWED[kind];
-  if (!rule) throw errors.validation({ kind: "kind must be image, voice, sticker, video or document." });
+  if (!rule) {
+    throw errors.validation({ kind: "kind must be image, video, image_once, video_once, voice, sticker or document." });
+  }
   const raw = form.get("file");
   if (!raw || typeof raw === "string") throw errors.validation({ file: "Missing file." });
   const file = raw as unknown as { size: number; arrayBuffer(): Promise<ArrayBuffer>; name?: string };

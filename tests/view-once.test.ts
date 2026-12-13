@@ -27,6 +27,58 @@ async function sealedMessage() {
   return { sender, recipient, conversationId, mediaId: up.body.id as string, message: sent };
 }
 
+describe("the once-types", () => {
+  it("seals at upload from the kind alone, with no view_once flag", async () => {
+    const sender = await newUser("مرسل");
+    const up = await uploadSealed(sender.token, false, "image_once");
+    expect(up.status).toBe(201);
+    expect(up.body.view_once).toBe(true);
+    expect(up.body.kind).toBe("image");
+    expect(up.body.url).toBe(null);
+    const row = await env.DB.prepare(`SELECT view_once_state, kind FROM media WHERE id = ?`).bind(up.body.id).first<any>();
+    expect(row.view_once_state).toBe("sealed");
+    expect(row.kind).toBe("image");
+  });
+
+  it("carries the type through the thread, so the bubble kind is the sealed kind", async () => {
+    const sender = await newUser("مرسل");
+    const recipient = await newUser("مستلم");
+    const { conversationId } = await befriend(sender, recipient);
+    const up = await uploadSealed(sender.token, false, "image_once");
+    const sent = await api(`/conversations/${conversationId}/messages`, {
+      token: sender.token,
+      body: { client_id: "once-type-1", type: "image_once", media_id: up.body.id },
+    });
+    expect(sent.status).toBe(201);
+    expect(sent.body.type).toBe("image_once");
+    expect(sent.body.view_once.state).toBe("unopened");
+
+    // The recipient's copy of the thread says the same thing: type copied, not re-labelled.
+    const thread = await api(`/conversations/${conversationId}/messages`, { token: recipient.token });
+    const seen = thread.body.items.find((m: any) => m.id === sent.body.id);
+    expect(seen.type).toBe("image_once");
+    expect(seen.view_once.can_open).toBe(true);
+
+    // And opening it still goes through the one grant, then the bytes are gone.
+    const opened = await api(`/messages/${sent.body.id}/view-once/open`, { method: "POST", token: recipient.token });
+    expect(opened.status).toBe(200);
+    expect((await api(`/messages/${sent.body.id}/view-once/open`, { method: "POST", token: recipient.token })).status).toBe(410);
+  });
+
+  it("refuses an once-type wrapped around the other kind of file", async () => {
+    const sender = await newUser("مرسل");
+    const recipient = await newUser("مستلم");
+    const { conversationId } = await befriend(sender, recipient);
+    const up = await uploadSealed(sender.token, false, "image_once");
+    const sent = await api(`/conversations/${conversationId}/messages`, {
+      token: sender.token,
+      body: { client_id: "once-mismatch-1", type: "video_once", media_id: up.body.id },
+    });
+    expect(sent.status).toBe(422);
+    expect(sent.body.error.code).toBe("view_once_type_mismatch");
+  });
+});
+
 describe("view-once media", () => {
   it("sends, and the message carries the flag with a 14-day expiry", async () => {
     const { message, recipient, conversationId } = await sealedMessage();
@@ -42,7 +94,9 @@ describe("view-once media", () => {
     const read = await api(`/conversations/${conversationId}/messages`, { token: recipient.token });
     const mine = read.body.items.find((m: any) => m.id === message.body.id);
     expect(mine.view_once.can_open).toBe(true);
-    expect(mine.media.url).toContain("/v1/media/");
+    // A sealed message carries no media url at all: the grant from opening it is the only way in,
+    // and handing out a normal link would be a second way in that the seal does not cover.
+    expect(mine.media.url).toBe(null);
   });
 
   it("refuses the sender's own open, and serves the recipient exactly once", async () => {
