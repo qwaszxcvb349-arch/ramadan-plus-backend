@@ -54,6 +54,9 @@ A test suite passing is not a substitute for a live call, and this file never pr
 | AI assistant: answers, declines, cap | live | 12-question live run: 5 grounded, 7 declined, 0 errors |
 | AI assistant: a refusal never labelled grounded | live | live run: the Fajr-in-Cairo question now returns declined/limited, not grounded/high |
 | AI assistant: provider failure rate | live | the 503s were provider rate limits, named in the log with the provider's own message |
+| AI assistant: surah facts (114 rows, verse counts, longest surah) | live | live run: «كم عدد آيات سورة البقرة؟» → grounded, cites `s:2`, "عدد آيات سورة البقرة 286 آية"; «ما أطول سورة في القرآن الكريم؟» → grounded, cites `s:2`, البقرة, 286 |
+| AI assistant: a stored decline is not replayed | live | the same two questions declined from the cache before the fix, with the declined rows still in `assistant_cache`, and answered after it |
+| AI assistant: fiqh corpus, the four schools attributed | not proven | source chosen and licence read (`docs/FIQH_CORPUS.md`); nothing ingested yet |
 | self-heal intake | sandbox | test suite only |
 
 Anything not in this table has not been claimed anywhere.

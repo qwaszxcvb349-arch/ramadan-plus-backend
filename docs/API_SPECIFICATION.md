@@ -1168,6 +1168,15 @@ a server (messages, gifts, friend requests, group activity, group reminders).
     `confidence: "limited"`, `sources: []`. The app will never receive a refusal inside a grounded
     answer, and a grounded answer is never `confidence: "limited"` unless the server itself put a
     "this needs a scholar" phrase in it.
+- **Surah facts are a third kind of source**, and they answer the "how many verses" and "which
+  surah is longest" questions that no verse text can answer. When one is retrieved it comes first in
+  the list, because the fact *is* the answer and the verses around it are noise. Its object is
+  `{ "type": "surah", "id": "s:2", "surah": 2, "surah_name": "البقرة", "ayas": 286, "text": "...",
+  "source": "Tanzil Project", "source_url": "https://tanzil.net", "notice": "...", "matched": 2 }`,
+  with the same `credit` object as a verse. `text` is a sentence the server wrote from the stored
+  numbers, not a quotation: render it as the answer's own text, and still render `notice` and link
+  `source_url`, because the numbers come from Tanzil. `ayas` is the number of verses, and the app
+  should use the field rather than parsing the sentence.
 - A source is the same object the references endpoint returns (see section 10.1): `id`,
   `reference_ar`, `text`, `credit`, and for a hadith `collection`, `number`, `grade`,
   `attribution`, `explanation`. `text` must be rendered exactly as received. `credit` must be
@@ -1180,6 +1189,11 @@ a server (messages, gifts, friend requests, group activity, group reminders).
   something. `context_turns` says how many past exchanges were sent, so the app can show that
   the answer used them. `cached: true` means the same question was already answered in the same
   context within 30 days and the stored answer came back without spending a model call.
+  **Only a grounded answer is ever cached.** A decline is never stored, because the corpus grows:
+  a stored refusal would keep telling people "nothing here" for a month after the surah table or a
+  fiqh book landed. A decline therefore costs one index lookup and no model call, and the same
+  question can be answered the day the corpus catches up. `cached: true` on a decline never
+  happens.
   The server owns the system prompt: answers only from grounded Islamic sources, refuses to issue
   fatwas, and always says when a question needs a qualified scholar. The model key never reaches the app.
 - **The refusal to issue rulings is deliberate, and it is a product decision, not a bug.** The
@@ -1219,9 +1233,9 @@ a server (messages, gifts, friend requests, group activity, group reminders).
 
 ### References (the grounding corpus, no model involved)
 
-- `GET /references/search?q=<question>&kind=all|quran|hadith`
-  → `200 { "query", "tokens": ["صيام","المريض"], "counts": { "quran": 8, "hadith": 8 },
-  "quran": [...], "hadith": [...], "notices": { "quran": "...", "hadith": "..." } }`.
+- `GET /references/search?q=<question>&kind=all|quran|hadith|surah`
+  → `200 { "query", "tokens": ["صيام","المريض"], "counts": { "quran": 8, "hadith": 8, "surah": 1 },
+  "quran": [...], "hadith": [...], "surah": [...], "notices": { "quran": "...", "hadith": "..." } }`.
   Public, read-only, no auth. `q` is 2 to 300 characters. When the corpus has nothing relevant
   both lists are empty and `counts` are zero: that is the answer, not an error, and the client
   must not treat it as a failure.
@@ -1237,7 +1251,11 @@ a server (messages, gifts, friend requests, group activity, group reminders).
   the credit and the link, and HadeethEnc requires the credit.
 - `explanation` is the source's explanation. Show it, if at all, under the hadith and labelled as
   the source's explanation. It is never the answer.
-- `GET /references/<id>` (`q:<surah>:<ayah>` or `h:<hadeeth-id>`) → `200` with the same object,
+- A surah item is `{ "type": "surah", "id": "s:2", "surah": 2, "surah_name": "البقرة", "ayas": 286,
+  "text": "...", "source": "Tanzil Project", "source_url": "https://tanzil.net", "notice": "...",
+  "matched": 1 }`. It is a fact row, not a verse: there is no `ayah` and no `reference_ar` verse
+  citation.
+- `GET /references/<id>` (`q:<surah>:<ayah>`, `h:<hadeeth-id>` or `s:<surah-number>`) → `200` with the same object,
   `404` when it is not stored.
 - Every source carries `credit: { "required": true, "label": "Tanzil Project", "url":
   "https://tanzil.net", "notice": "..." }`. It is not decoration: both licences require the source

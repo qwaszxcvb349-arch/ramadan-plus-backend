@@ -1,6 +1,7 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { normalizeArabic, searchGrounding } from "../src/lib/grounding";
+import { api } from "./helpers";
 
 /**
  * The surah facts are a table, not scripture: 114 rows built from the Tanzil metadata the Quran text
@@ -38,6 +39,28 @@ describe("surah facts", () => {
     expect(fact!.reference_ar).toBe("سورة البقرة");
     expect(fact!.credit.required).toBe(true);
     expect(fact!.text).toContain("286");
+  });
+
+  it("is exposed as its own kind on the public references endpoint", async () => {
+    await seedSurah(
+      2,
+      "البقرة",
+      286,
+      "سورة البقرة هي السورة رقم 2 في ترتيب المصحف، وعدد آياتها 286 آية. وهي أطول سور القرآن الكريم عددًا للآيات.",
+    );
+    const search = await api(`/references/search?q=${encodeURIComponent("عدد آيات سورة البقرة")}&kind=surah`);
+    expect(search.status).toBe(200);
+    expect(search.body.counts.surah).toBeGreaterThan(0);
+    expect(search.body.quran).toEqual([]);
+    expect(search.body.hadith).toEqual([]);
+    expect(search.body.surah[0].ayas).toBe(286);
+    expect(search.body.notices.surah).toBeTruthy();
+
+    const one = await api("/references/s:2");
+    expect(one.status).toBe(200);
+    expect(one.body.type).toBe("surah");
+    expect(one.body.ayas).toBe(286);
+    expect(one.body.credit.required).toBe(true);
   });
 
   it("answers the longest-surah question from the fact rather than from a verse", async () => {
