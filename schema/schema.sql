@@ -219,6 +219,26 @@ CREATE TABLE IF NOT EXISTS group_reminders (
 );
 CREATE INDEX IF NOT EXISTS ix_group_reminders_due ON group_reminders(scheduled_at);
 
+-- Who opened a view-once item. The sender's receipt is built from these rows, filtered by each
+-- opener's read-receipts setting, so an opener with receipts off leaves no disclosure behind.
+CREATE TABLE IF NOT EXISTS view_once_openings (
+  message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  opened_at  TEXT NOT NULL,
+  PRIMARY KEY (message_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS view_once_grants (
+  id          TEXT PRIMARY KEY,
+  message_id  TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  media_id    TEXT NOT NULL,
+  user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at  TEXT NOT NULL,
+  expires_at  TEXT NOT NULL,
+  redeemed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_view_once_grants_message ON view_once_grants(message_id);
+CREATE INDEX IF NOT EXISTS ix_media_view_once ON media(view_once_state, view_once_expires_at);
+
 CREATE TABLE IF NOT EXISTS challenges (
   id            TEXT PRIMARY KEY,
   group_id      TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
@@ -367,7 +387,13 @@ CREATE TABLE IF NOT EXISTS media (
   sha256      TEXT,
   -- Set for a status upload: the moment its bytes disappear from KV.
   expires_at  TEXT,
-  created_at  TEXT NOT NULL
+  created_at  TEXT NOT NULL,
+  -- View-once: NULL for ordinary media, 'sealed' / 'opened' / 'expired' otherwise.
+  -- See migrations/0026_view_once.sql.
+  view_once_state       TEXT,
+  view_once_expires_at  TEXT,
+  view_once_opened_at   TEXT,
+  view_once_opened_by   TEXT
 );
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -388,7 +414,9 @@ CREATE TABLE IF NOT EXISTS messages (
   edited_at           TEXT,
   deleted_at          TEXT,
   -- When this message stops existing, from the group timer in force when it was sent. NULL = never.
-  expires_at          TEXT
+  expires_at          TEXT,
+  -- 1 when the media may be opened exactly once. See migrations/0026_view_once.sql.
+  view_once           INTEGER NOT NULL DEFAULT 0
 );
 
 -- @mentions. One row per (message, mentioned person), ids only, so a rename does not break a

@@ -34,3 +34,13 @@ CREATE INDEX IF NOT EXISTS ix_view_once_grants_message ON view_once_grants(messa
 
 -- The sweep asks for sealed media past its expiry, and for grants past their two minutes.
 CREATE INDEX IF NOT EXISTS ix_media_view_once ON media(view_once_state, view_once_expires_at);
+
+-- Who opened what. The receipt the sender sees is built from these rows, filtered by each opener's
+-- read-receipts setting at the moment of the read, so a person who keeps receipts off leaves no
+-- disclosure behind even though the row exists.
+CREATE TABLE IF NOT EXISTS view_once_openings (
+  message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  opened_at  TEXT NOT NULL,
+  PRIMARY KEY (message_id, user_id)
+);

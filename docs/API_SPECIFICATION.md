@@ -915,6 +915,26 @@ through the normal media route, is quoted without its media, and produces an Ope
 the opener has read receipts on, and that receipt is a separate field from the server's own state: with receipts off the
 sender's row does not flip even though the bytes are gone. The full contract, including every refusal code, is in that file.
 
+## 6e. Group reminder delivery
+
+`POST /v1/groups/{id}/reminders` stores a reminder; delivery is the server's, on a ten-minute cron,
+not the app's. Each member of the group gets one row in `GET /v1/notifications` with
+`type: "group_reminders"`, `title_ar` = the group's name, `body_ar` = the reminder's text, and
+`data: { group_id, reminder_id, scheduled_at }`. The app's own key for this notification type is
+`group_reminders`, so no translation table is needed on either side.
+
+The rules, which the app may rely on:
+
+- A reminder due more than an hour ago is **marked, not delivered**. Yesterday's "iftar in ten
+  minutes" arriving today is worse than not arriving at all.
+- A `repeat: "daily"` reminder moves to the next day at its own clock time, counted from its
+  schedule and never from when the cron ran, so 07:00 stays 07:00. If the cron was down for several
+  days it catches up in one step instead of firing every missed day in a burst.
+- A reminder is delivered once per occurrence: it is claimed and moved in the same pass, so a second
+  tick in the same window finds nothing.
+- Members are read at delivery time, so someone who joined after the reminder was created still
+  receives it, and someone who left does not.
+
 ## 7. Points, levels, badges, certificates
 
 Points are **server-authoritative**. The app never sends an amount. It reports an event; the
