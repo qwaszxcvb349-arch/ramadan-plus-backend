@@ -953,14 +953,121 @@ The rules, which the app may rely on:
 
 ## 6f. Calls
 
-Published on its own as [docs/CALLS.md](CALLS.md). The Worker signals a call and never carries the
-media: offer, answer and ICE candidates are relayed over the socket and stored nowhere. There is no
-free TURN relay available to this project, so a call connects peer to peer over STUN, and the relay
-fallback (audio only, engaged only after ICE fails) is the second stage. A call still ringing after
-45 seconds is a missed call by the server's decision and shows as missed in both people's logs.
-When ICE cannot connect the peers, `POST /v1/calls/{id}/relay` opens the fallback: a Durable
-Object forwards audio frames between the two sockets, audio only, engaged only after at least
+Published on its own as [docs/CALLS.md](CALLS.md) for the media story. The Worker signals a call and
+never carries the media: offer, answer and ICE candidates are relayed over the socket and stored
+nowhere. There is no free TURN relay available to this project, so a call connects peer to peer over
+STUN, and the relay fallback (audio only, engaged only after ICE fails) is the second stage. A call
+still ringing after 45 seconds is a missed call by the server's decision and shows as missed in both
+people's logs. When ICE cannot connect the peers, `POST /v1/calls/{id}/relay` opens the fallback: a
+Durable Object forwards audio frames between the two sockets, audio only, engaged only after at least
 three seconds of failed ICE, and recorded on the call.
+
+### 6f.a The signalling routes
+
+Every call is identified by **`call_id`** (the `id` field). A call is created from a **direct
+conversation** (`conversation_id`), never from a `user_id`: the server resolves the other participant
+itself, which is what stops a client from ringing somebody it is not allowed to ring. The two people
+on a call are `caller_id` and `callee_id`, and only those two may touch it - anybody else gets `404`,
+not `403`, so a call's existence is not advertised.
+
+| step | method and path | who may call it | request body | response |
+| --- | --- | --- | --- | --- |
+| ring | `POST /v1/calls` | either member of the direct conversation | `{ "conversation_id": "...", "kind": "audio" \| "video" }` | `201 Call` |
+| answer | `POST /v1/calls/{call_id}/answer` | the callee, while `ringing` | *(no body)* | `200 { "id", "state": "answered", "answered_at" }` |
+| decline | `POST /v1/calls/{call_id}/decline` | the callee while `ringing`; either side once `answered` (this is the hangup for an answered call) | *(no body)* | `200 { "id", "state": "declined" \| "ended", "ended_at" }` |
+| hangup | `POST /v1/calls/{call_id}/end` | either participant; the caller may cancel while it is still ringing | *(no body)* | `200 { "id", "state": "ended", "ended_at" }` |
+| SDP offer / answer, ICE candidate | `POST /v1/calls/{call_id}/signal` | either participant, while `ringing` or `answered`; an `answer` only from the callee | `{ "type": "offer" \| "answer" \| "candidate", "payload": { ... } }` | `204` *(no body)* |
+| relay request | `POST /v1/calls/{call_id}/relay` | either participant, only while `answered` | `{ "reason": "ice_failed", "waited_ms": 3000 }` | `200 { "relay_used": true, "waited_ms", "recorded_at", "relay_path", "note" }` |
+| read one | `GET /v1/calls/{call_id}` | either participant | - | `200 Call` |
+| call log | `GET /v1/calls?limit=50` | the signed-in user | - | `200 { "items": [Call], "next_cursor": null }` |
+| socket | `GET /v1/ws?token=<access token>` with `Upgrade: websocket` | the signed-in user | - | the event stream, below |
+| relay socket | `GET /v1/calls/{call_id}/relay/ws?token=<access token>` with `Upgrade: websocket` | either participant of an `answered` call | - | audio frames |
+
+**The missed call has no route.** The server turns a call that is still `ringing` 45 seconds after it
+started into `state: "missed"` (`end_reason: "missed"`). It does that on every read of a call or the
+log, and on the ten-minute cron, so the log is right without a per-call timer. Both participants get
+`call.missed` when it happens, and the callee sees it as a missed call in `GET /v1/calls` even if
+their phone was off. A client must not decide "missed" itself: a call that is still `ringing` in the
+log is still ringing.
+
+### 6f.b The `Call` object, verbatim
+
+```json
+{
+  "id": "01M9QT7BENZ6SNZJ620M18JHA5",
+  "conversation_id": "01M9QT7BENZ6SNZJ620M18JHA6",
+  "kind": "audio",
+  "state": "ringing",
+  "direction": "incoming",
+  "peer": { "user_id": "01M9QT7BENZ6SNZJ620M18JHA7", "display_name": "أحمد" },
+  "started_at": "2026-12-13T14:02:30.371Z",
+  "answered_at": null,
+  "ended_at": null,
+  "ended_by": null,
+  "end_reason": null,
+  "duration_seconds": 0,
+  "ring_seconds": 4
+}
+```
+
+`state` is one of `ringing`, `answered`, `declined`, `ended`, `missed`. `direction` is `incoming` or
+`outgoing` **for the caller of the route** - the same call is `incoming` for the callee and
+`outgoing` for the caller. `peer` is always the other person. `ended_by` is a `user_id`.
+`end_reason` is `declined`, `hangup` or `missed`. `duration_seconds` counts from `answered_at` to
+`ended_at` and is `0` until both exist; `ring_seconds` counts from `started_at` to `ended_at`,
+`answered_at` or now, whichever comes first, so the client never does date arithmetic for the
+"rang for" line.
+
+### 6f.c How a client learns about an incoming call, an SDP, or an ICE candidate
+
+**One WebSocket, and it is the only realtime path.** `GET /v1/ws?token=<access token>` with
+`Upgrade: websocket` (the token may also be sent as `Authorization: Bearer`). The server pushes these
+events to the *other* participant of the call:
+
+| event | when | payload |
+| --- | --- | --- |
+| `call.ringing` | `POST /v1/calls` | the full `Call` object, with `direction: "incoming"` |
+| `call.answered` | the callee answers | `{ "call_id", "conversation_id", "answered_at" }` |
+| `call.signal` | each offer, answer or candidate | `{ "call_id", "conversation_id", "from": "<user_id>", "type": "offer"\|"answer"\|"candidate", "payload": { ... } }` |
+| `call.declined` | the callee declines | `{ "call_id", "conversation_id", "state": "declined", "ended_at", "ended_by" }` |
+| `call.ended` | either side hangs up, or the caller cancels | `{ "call_id", "conversation_id", "state": "ended", "ended_at", "ended_by" }` |
+| `call.missed` | the 45-second timeout | `{ "call_id", "conversation_id", "ended_at" }` |
+| `call.relay` | the other side asked for the relay | `{ "call_id", "conversation_id", "by": "<user_id>" }` |
+
+So an incoming call arrives as `call.ringing` on the socket, and nothing has to be polled while the
+socket is up. **There is no polling interval in the contract, and no FCM push for call events today**:
+a phone whose socket is down learns about a call only when it reconnects and calls `GET /v1/calls`,
+which is why the ringing screen must also fetch `GET /v1/calls/{call_id}` when it is opened from a
+notification or from the log. If the app needs a backgrounded phone to ring, the server has to push
+`call.ringing` through FCM as well, and that is not built yet.
+
+### 6f.d Refusals, so the screens can say the right sentence
+
+| status | code | message |
+| --- | --- | --- |
+| `409` | `call_already_in_progress` | `One of you is already on a call.` |
+| `422` | `calls_not_supported_in_groups` | `A call is between two people. Group calls are not built.` |
+| `409` | `call_not_ringing` | `This call is no longer ringing.` |
+| `409` | `call_not_active` | `This call is already over.` |
+| `409` | `relay_too_soon` | `The relay is a fallback. Give ICE at least 3 seconds before asking for it.` |
+| `403` | - | `Only the person being called can answer.` |
+| `403` | - | `Only the person being called can decline.` |
+| `403` | - | `Only the person being called sends the answer.` |
+| `403` | - | `You can only call accepted friends.` |
+| `403` | - | `Not available.` (one of the two blocked the other) |
+| `404` | - | the call does not exist, or the caller is not one of its two participants |
+
+Error bodies are the standard envelope: `{ "error": { "code": "...", "message": "..." } }`, with
+`fields` added for a `400` validation failure.
+
+### 6f.e Auth
+
+Ordinary `Authorization: Bearer <access token>` on every route in this section, the same token the
+rest of the API takes. There is **no `X-Device-Id` header**: the device is a claim inside the access
+token (`did`), and the server uses it for push targeting, not for authorisation. The two WebSocket
+routes take the token as the `token` query parameter, because a browser or an OkHttp socket cannot
+always set a header on the upgrade request; the header works there too. Rate limit: 20 call starts
+per user per 10 minutes.
 
 ## 6f.1 Pins: order and who may unpin
 
