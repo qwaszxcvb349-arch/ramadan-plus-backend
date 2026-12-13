@@ -207,6 +207,38 @@ describe("assistant", () => {
     expect(res.body.sources.length).toBeGreaterThan(0);
   });
 
+  it("re-asks a question the corpus once could not answer instead of replaying the refusal", async () => {
+    // The corpus grows: surah facts, a fiqh book. A stored decline would keep saying "nothing here"
+    // for a month after the answer arrived, so a declined row must be treated as a cache miss.
+    const { cacheKey } = await import("../src/routes/assistant");
+    const question = "ما حكم الصيام للمسافر؟";
+    const key = await cacheKey(question, []);
+    await env.DB.prepare(
+      `INSERT OR REPLACE INTO assistant_cache (question_key, answer, sources, confidence, status, decline_reason, created_at)
+       VALUES (?, ?, '[]', 'limited', 'declined', 'insufficient', ?)`,
+    )
+      .bind(key, "مش قادر أجاوب على السؤال ده من مصدر موثوق.", new Date().toISOString())
+      .run();
+    stubModel(GROUNDED_REPLY);
+    const user = await newUser("أ");
+    const res = await api("/assistant/ask", { token: user.token, body: { question } });
+    expect(res.status).toBe(200);
+    expect(res.body.cached).toBe(false);
+    expect(res.body.status).toBe("grounded");
+    expect(res.body.answer).not.toBe("مش قادر أجاوب على السؤال ده من مصدر موثوق.");
+  });
+
+  it("does not store a decline, so the next person with the same question is answered fresh", async () => {
+    const { cacheKey } = await import("../src/routes/assistant");
+    const question = "من هو مخترع التلفاز؟";
+    const user = await newUser("أ");
+    const res = await api("/assistant/ask", { token: user.token, body: { question } });
+    expect(res.body.status).toBe("declined");
+    const key = await cacheKey(question, []);
+    const row = await env.DB.prepare(`SELECT status FROM assistant_cache WHERE question_key = ?`).bind(key).first();
+    expect(row).toBeNull();
+  });
+
   it("keeps the decline in history as a decline, not as an error", async () => {
     const user = await newUser("أ");
     const res = await api("/assistant/ask", { token: user.token, body: { question: "من هو مخترع التلفاز؟" } });
