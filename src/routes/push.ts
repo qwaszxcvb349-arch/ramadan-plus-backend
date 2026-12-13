@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import type { App } from "../types";
 import { auth, requireAuth } from "../lib/auth";
-import { sendPush, tokenSuffix } from "../lib/fcm";
+import { type PushMessage, sendPush, tokenSuffix } from "../lib/fcm";
 import { errors, nowIso, parseJson } from "../lib/http";
 import { enforceRateLimit } from "../lib/ratelimit";
 
@@ -196,7 +196,7 @@ async function recordOutcome(
 export async function pushToUser(
   env: App["Bindings"],
   userId: string,
-  message: { title: string; body: string; route?: string; data?: Record<string, string> },
+  message: PushMessage,
 ): Promise<{ sent: number; failed: number }> {
   const rows = await env.DB.prepare(
     `SELECT token FROM push_tokens WHERE user_id = ? AND disabled_at IS NULL ORDER BY updated_at DESC LIMIT 10`,

@@ -56,6 +56,8 @@ A test suite passing is not a substitute for a live call, and this file never pr
 | reports: queue disabled when no owner is set | live | same run, step 1: `503 reports_queue_disabled` |
 | push: FCM credential accepted | live | Google answered `UNREGISTERED` for a fake token, which only a valid credential produces |
 | push: a real notification on a real phone | **not proven** | no phone has ever registered a token; `push_tokens` has had zero rows |
+| push: the ring of an incoming call reaches the push path | live | a call was started for a callee with a registered (fake) token; the token row's `failure_count` went to 1 with FCM's own answer, which only happens when the server really called FCM |
+| push: a backgrounded phone actually ringing | **not proven** | needs a real device token; the push is sent and FCM answers, but no phone has ever received one |
 | AI assistant: answers, declines, cap | live | 12-question live run: 5 grounded, 7 declined, 0 errors |
 | AI assistant: a refusal never labelled grounded | live | live run: the Fajr-in-Cairo question now returns declined/limited, not grounded/high |
 | AI assistant: provider failure rate | live | the 503s were provider rate limits, named in the log with the provider's own message |

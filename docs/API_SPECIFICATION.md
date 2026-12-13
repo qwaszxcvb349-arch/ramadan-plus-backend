@@ -1035,11 +1035,42 @@ events to the *other* participant of the call:
 | `call.relay` | the other side asked for the relay | `{ "call_id", "conversation_id", "by": "<user_id>" }` |
 
 So an incoming call arrives as `call.ringing` on the socket, and nothing has to be polled while the
-socket is up. **There is no polling interval in the contract, and no FCM push for call events today**:
-a phone whose socket is down learns about a call only when it reconnects and calls `GET /v1/calls`,
-which is why the ringing screen must also fetch `GET /v1/calls/{call_id}` when it is opened from a
-notification or from the log. If the app needs a backgrounded phone to ring, the server has to push
-`call.ringing` through FCM as well, and that is not built yet.
+socket is up.
+
+**The ring also goes out as an FCM push**, because the socket only reaches a phone that is running and
+connected, and a call that cannot ring on a phone with the screen off is not a call feature. The push
+is sent to the callee's registered devices at the same moment as `call.ringing`:
+
+```json
+{
+  "notification": { "title": "مكالمة واردة", "body": "<اسم المتصل> بيتصل بك" },
+  "data": {
+    "type": "call_ringing",
+    "call_id": "01M9…",
+    "conversation_id": "01M9…",
+    "call_kind": "audio",
+    "started_at": "2026-12-13T14:04:03.120Z",
+    "route": "call/01M9…"
+  },
+  "android": { "priority": "high", "ttl": "45s", "collapse_key": "call_01M9…", "channel_id": "ramadan_plus_calls" }
+}
+```
+
+Three rules the client must follow, and the reasons they exist:
+
+- **The push is a pointer, not the ring.** The app must call `GET /v1/calls/{call_id}` before drawing
+  a ringing screen. The call may have been declined, cancelled or missed while the push was in
+  flight, and a ringing screen for a dead call is worse than no notification at all. The same fetch
+  tells the app `state` and how long ago it started (`ring_seconds`).
+- **The TTL is the ring window (45 seconds).** A push FCM could not deliver inside that window is
+  dropped instead of arriving late, so a phone that was offline for a minute does not ring for a
+  call that is over. What that phone gets instead is the missed call in `GET /v1/calls` when it next
+  opens the app.
+- **`channel_id` is `ramadan_plus_calls`**, separate from the ordinary `ramadan_plus` channel, so the
+  app can give calls their own ringtone and importance. A channel that does not exist yet on the
+  device falls back to the default one; creating it is the app's job.
+- No push is sent when the call ends, is declined or is missed: the TTL and the state fetch cover
+  those, and a "call ended" notification would be noise.
 
 ### 6f.d Refusals, so the screens can say the right sentence
 

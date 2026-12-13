@@ -137,6 +137,18 @@ export interface PushMessage {
   /** Where the app should go when the notification is tapped. */
   route?: string;
   data?: Record<string, string>;
+  /**
+   * How long FCM may keep trying to deliver this, in seconds. After that the message is dropped
+   * rather than delivered late: a ring that arrives after the call is over is worse than no ring.
+   */
+  ttl_seconds?: number;
+  /**
+   * Messages that share a key replace each other on the device, so the ring for one call cannot
+   * stack up behind an older one.
+   */
+  collapse_key?: string;
+  /** Android channel. The app creates them; a call needs its own, with a ringtone. */
+  channel_id?: string;
 }
 
 /**
@@ -162,7 +174,9 @@ export async function sendPush(env: Env, token: string, message: PushMessage): P
       data: { ...(message.route ? { route: message.route } : {}), ...(message.data ?? {}) },
       android: {
         priority: "high",
-        notification: { channel_id: "ramadan_plus", default_sound: true },
+        ...(message.ttl_seconds ? { ttl: `${Math.max(0, Math.round(message.ttl_seconds))}s` } : {}),
+        ...(message.collapse_key ? { collapse_key: message.collapse_key } : {}),
+        notification: { channel_id: message.channel_id ?? "ramadan_plus", default_sound: true },
       },
     },
   };

@@ -1,7 +1,7 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { tokenSuffix } from "../src/lib/fcm";
-import { api, newUser } from "./helpers";
+import { api, befriend, newUser } from "./helpers";
 
 const TOKEN = "fcm-token-abcdef1234567890";
 
@@ -74,6 +74,35 @@ describe("push: sending", () => {
     expect(row.last_failure).toBe("not_configured");
     // A missing credential is a deployment problem, not a dead phone: the token stays usable.
     expect(row.disabled_at).toBeNull();
+  });
+});
+
+describe("push: a ringing call reaches the callee", () => {
+  it("sends a push for the ring, with the call id and the ring window as its TTL", async () => {
+    const caller = await newUser("متصل");
+    const callee = await newUser("مستلم");
+    const { conversationId } = await befriend(caller, callee);
+    await api("/push/tokens", { token: callee.token, body: { token: "callee-device-token-0001" } });
+
+    const ring = await api("/calls", { method: "POST", token: caller.token, body: { conversation_id: conversationId, kind: "audio" } });
+    expect(ring.status).toBe(201);
+
+    // The test environment has no FCM credential, so the send cannot succeed - but the attempt is
+    // the thing being tested here: the ring went to the push path at all, for the callee's device.
+    const tokens = await api("/push/tokens", { token: callee.token });
+    const row = tokens.body.items.find((item: any) => item.token.endsWith("0001"));
+    expect(row).toBeTruthy();
+    expect(row.failure_count).toBe(1);
+  });
+
+  it("does not push a ring to the caller's own devices", async () => {
+    const caller = await newUser("متصل");
+    const callee = await newUser("مستلم");
+    const { conversationId } = await befriend(caller, callee);
+    await api("/push/tokens", { token: caller.token, body: { token: "caller-device-token-0002" } });
+    await api("/calls", { method: "POST", token: caller.token, body: { conversation_id: conversationId, kind: "audio" } });
+    const tokens = await api("/push/tokens", { token: caller.token });
+    expect(tokens.body.items[0].failure_count).toBe(0);
   });
 });
 

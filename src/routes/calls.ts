@@ -7,6 +7,7 @@ import { auth, mediaUrl, requireAuth } from "../lib/auth";
 import { errors, nowIso, parseJson } from "../lib/http";
 import { newId } from "../lib/ids";
 import { notify, notifyUsers } from "../lib/notify";
+import { pushToUser } from "./push";
 import { enforceRateLimit } from "../lib/ratelimit";
 import { areFriends, conversationMember, isBlockedEitherWay } from "../lib/social";
 
@@ -189,6 +190,30 @@ callRoutes.post("/calls", requireAuth, async (c) => {
     [peer.user_id],
     "call.ringing",
     serializeCall(c, stored!, peer.user_id, callerName?.display_name ?? null),
+  );
+  // The socket only reaches a phone that is running and connected. A call that cannot ring on a
+  // phone with the screen off is not a call feature, so the same ring also goes out as a push.
+  //
+  // Two deliberate details: the TTL is the ring window, so a push that could not be delivered in
+  // time is dropped by FCM instead of ringing for a call that is already over; and the payload is a
+  // pointer, not the ring itself - the app must read GET /v1/calls/{call_id} before drawing a
+  // ringing screen, because the call may have been declined or missed while the push was in flight.
+  c.executionCtx.waitUntil(
+    pushToUser(c.env, peer.user_id, {
+      title: "مكالمة واردة",
+      body: `${callerName?.display_name ?? "صديق"} بيتصل بك`,
+      route: `call/${id}`,
+      data: {
+        type: "call_ringing",
+        call_id: id,
+        conversation_id: conversation.id,
+        call_kind: body.kind,
+        started_at: now,
+      },
+      ttl_seconds: RING_TIMEOUT_SECONDS,
+      collapse_key: `call_${id}`,
+      channel_id: "ramadan_plus_calls",
+    }).catch(() => undefined),
   );
   return c.json(serializeCall(c, stored!, user.id, names.get(peer.user_id) ?? null), 201);
 });
