@@ -401,6 +401,18 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_messages_seq ON messages(conversation_id, s
 CREATE UNIQUE INDEX IF NOT EXISTS ux_messages_client ON messages(conversation_id, sender_id, client_id);
 CREATE INDEX IF NOT EXISTS ix_messages_conversation ON messages(conversation_id, seq DESC);
 CREATE INDEX IF NOT EXISTS ix_messages_expires ON messages(expires_at) WHERE expires_at IS NOT NULL;
+
+-- Pinned messages: up to four per conversation, each with the moment it unpins itself.
+CREATE TABLE IF NOT EXISTS pinned_messages (
+  conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  message_id      TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  pinned_by       TEXT REFERENCES users(id) ON DELETE SET NULL,
+  pinned_at       TEXT NOT NULL,
+  expires_at      TEXT NOT NULL,
+  PRIMARY KEY (conversation_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS ix_pinned_messages_conversation ON pinned_messages(conversation_id, expires_at);
+CREATE INDEX IF NOT EXISTS ix_pinned_messages_expires ON pinned_messages(expires_at);
 -- My mentions, newest first, and my mentions in one thread.
 CREATE INDEX IF NOT EXISTS ix_message_mentions_user ON message_mentions(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS ix_message_mentions_conversation ON message_mentions(conversation_id, user_id);

@@ -175,6 +175,12 @@ const MESSAGE_SELECT = `
  * stops the rows and their bytes from accumulating forever. Mentions, receipts and reactions go
  * with the message through their foreign keys.
  */
+/** Pins that have run their course. The read filter already hides them; this removes the rows. */
+export async function purgeExpiredPins(env: Env): Promise<number> {
+  const result = await env.DB.prepare(`DELETE FROM pinned_messages WHERE expires_at <= ?`).bind(nowIso()).run();
+  return result.meta?.changes ?? 0;
+}
+
 export async function purgeExpiredMessages(env: Env): Promise<number> {
   const now = nowIso();
   const expired = await env.DB.prepare(
@@ -449,6 +455,8 @@ async function conversationView(c: Context<App>, conversationId: string) {
       role: m.role,
     })),
     last_message: null,
+    // The banner: the live pins, so opening a chat does not need a second call.
+    pins: await pinsFor(c, c.env, conversation.id, user.id),
     unread_count: 0,
     my_last_read_seq: mine?.last_read_seq ?? 0,
     // This member's own view of the conversation, always booleans: the app draws a state it can
@@ -487,6 +495,143 @@ chat.get("/conversations/:id/messages", requireAuth, async (c) => {
   for (const row of page) items.push(await serializeMessage(c, c.env, row, reactions, mentions, mentionUsers));
   const hasMore = rows.results.length > limit;
   return c.json({ items, next_cursor: hasMore ? encodeCursor({ seq: items[items.length - 1]?.seq }) : null });
+});
+
+/** How long a pin lasts. 0 means until it is unpinned, stored as a far-off date. */
+const PIN_DURATIONS = [0, 86400, 604800, 2592000] as const;
+const PIN_LIMIT = 4;
+const PIN_FOREVER = "9999-12-31T23:59:59.000Z";
+
+/** The live pins of a conversation, newest pin first, with the message each one holds. */
+async function pinsFor(c: Context<App>, env: Env, conversationId: string, userId: string): Promise<any[]> {
+  const rows = await env.DB.prepare(
+    `SELECT p.message_id, p.pinned_at, p.expires_at, u.display_name AS pinned_by_name
+       FROM pinned_messages p
+       LEFT JOIN users u ON u.id = p.pinned_by
+      WHERE p.conversation_id = ? AND p.expires_at > ?
+      ORDER BY p.pinned_at DESC`,
+  )
+    .bind(conversationId, nowIso())
+    .all<any>();
+  const items = [];
+  for (const row of rows.results ?? []) {
+    const message = await env.DB.prepare(
+      `${MESSAGE_SELECT} WHERE m.id = ? AND (m.expires_at IS NULL OR m.expires_at > ?)`,
+    )
+      .bind(row.message_id, nowIso())
+      .first<any>();
+    // A pinned message that has since disappeared or been deleted drops out of the banner rather
+    // than showing as an empty card.
+    if (!message) continue;
+    items.push({
+      message: await serializeMessage(c, env, message, undefined, ...(await mentionContext(c, env, [message]))),
+      pinned_at: row.pinned_at,
+      expires_at: row.expires_at,
+      pinned_by: row.pinned_by_name ?? null,
+    });
+  }
+  return items;
+}
+
+/**
+ * Pin a message. Up to four live pins per conversation; the fifth is refused rather than silently
+ * pushing the oldest one out, because a pin somebody chose should not vanish without being told.
+ */
+chat.post("/conversations/:id/pins", requireAuth, async (c) => {
+  const { user } = auth(c);
+  const { conversation } = await requireMember(c, c.req.param("id"));
+  // In a group the banner is for everyone, so pinning is an admin act. A direct chat has no admins.
+  if (conversation.type === "group" && conversation.group_id) {
+    const found = await c.env.DB.prepare(
+      `SELECT gm.role, r.can_edit_info FROM group_members gm
+         LEFT JOIN group_admin_rights r ON r.group_id = gm.group_id AND r.user_id = gm.user_id
+        WHERE gm.group_id = ? AND gm.user_id = ?`,
+    )
+      .bind(conversation.group_id, user.id)
+      .first<{ role: string; can_edit_info: number | null }>();
+    const mayPin =
+      found?.role === "owner" || (found?.role === "admin" && (found?.can_edit_info ?? 1) !== 0);
+    if (!mayPin) throw errors.forbidden("Only the owner or an admin can pin a message in this group.");
+  }
+  const body = await parseJson(
+    c,
+    z.object({
+      message_id: z.string().min(1).max(40),
+      duration_seconds: z.union([z.literal(0), z.literal(86400), z.literal(604800), z.literal(2592000)]).optional(),
+    }),
+  );
+  const message = await c.env.DB.prepare(
+    `SELECT id FROM messages WHERE id = ? AND conversation_id = ? AND deleted_at IS NULL
+        AND (expires_at IS NULL OR expires_at > ?)`,
+  )
+    .bind(body.message_id, conversation.id, nowIso())
+    .first<{ id: string }>();
+  if (!message) throw errors.notFound();
+
+  const live = await c.env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM pinned_messages WHERE conversation_id = ? AND expires_at > ?`,
+  )
+    .bind(conversation.id, nowIso())
+    .first<{ n: number }>();
+  const already = await c.env.DB.prepare(
+    `SELECT 1 AS ok FROM pinned_messages WHERE conversation_id = ? AND message_id = ? AND expires_at > ?`,
+  )
+    .bind(conversation.id, message.id, nowIso())
+    .first();
+  if (!already && (live?.n ?? 0) >= PIN_LIMIT) {
+    throw errors.conflict(`A chat can hold ${PIN_LIMIT} pinned messages. Unpin one first.`);
+  }
+
+  const seconds = body.duration_seconds ?? 604800;
+  const now = nowIso();
+  const expiresAt = seconds === 0 ? PIN_FOREVER : new Date(Date.now() + seconds * 1000).toISOString();
+  await c.env.DB.prepare(
+    `INSERT INTO pinned_messages (conversation_id, message_id, pinned_by, pinned_at, expires_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(conversation_id, message_id) DO UPDATE SET
+       pinned_by = excluded.pinned_by, pinned_at = excluded.pinned_at, expires_at = excluded.expires_at`,
+  )
+    .bind(conversation.id, message.id, user.id, now, expiresAt)
+    .run();
+  notify(c, c.env, await conversationMemberIds(c.env, conversation.id), "conversation.pins", {
+    conversation_id: conversation.id,
+    message_id: message.id,
+    pinned: true,
+  });
+  return c.json({ conversation_id: conversation.id, message_id: message.id, pinned_at: now, expires_at: expiresAt }, 201);
+});
+
+/** The banner's data: the live pins, newest first. */
+chat.get("/conversations/:id/pins", requireAuth, async (c) => {
+  const { conversation } = await requireMember(c, c.req.param("id"));
+  const items = await pinsFor(c, c.env, conversation.id, auth(c).user.id);
+  return c.json({ items, limit: PIN_LIMIT, next_cursor: null });
+});
+
+chat.delete("/conversations/:id/pins/:messageId", requireAuth, async (c) => {
+  const { user } = auth(c);
+  const { conversation } = await requireMember(c, c.req.param("id"));
+  if (conversation.type === "group" && conversation.group_id) {
+    const found = await c.env.DB.prepare(
+      `SELECT gm.role, r.can_edit_info FROM group_members gm
+         LEFT JOIN group_admin_rights r ON r.group_id = gm.group_id AND r.user_id = gm.user_id
+        WHERE gm.group_id = ? AND gm.user_id = ?`,
+    )
+      .bind(conversation.group_id, user.id)
+      .first<{ role: string; can_edit_info: number | null }>();
+    const mayPin = found?.role === "owner" || (found?.role === "admin" && (found?.can_edit_info ?? 1) !== 0);
+    if (!mayPin) throw errors.forbidden("Only the owner or an admin can unpin a message in this group.");
+  }
+  const result = await c.env.DB.prepare(`DELETE FROM pinned_messages WHERE conversation_id = ? AND message_id = ?`)
+    .bind(conversation.id, c.req.param("messageId"))
+    .run();
+  if ((result.meta?.changes ?? 0) === 0) throw errors.notFound();
+  notify(c, c.env, await conversationMemberIds(c.env, conversation.id), "conversation.pins", {
+    conversation_id: conversation.id,
+    message_id: c.req.param("messageId"),
+    pinned: false,
+  });
+  return c.body(null, 204);
 });
 
 chat.get("/conversations/:id/search", requireAuth, async (c) => {

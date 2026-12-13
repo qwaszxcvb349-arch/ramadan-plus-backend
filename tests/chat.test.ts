@@ -487,3 +487,86 @@ describe("disappearing messages", () => {
     expect(rows.results.length).toBe(0);
   });
 });
+
+describe("pinned messages", () => {
+  async function chatWithMessages(count: number) {
+    const a = await newUser("أحمد");
+    const b = await newUser("مريم");
+    const { conversationId } = await befriend(a, b);
+    const ids: string[] = [];
+    for (let i = 0; i < count; i += 1) {
+      const sent = await api(`/conversations/${conversationId}/messages`, {
+        token: a.token,
+        body: { client_id: `pin-msg-${i}`, type: "text", body: `رسالة ${i}` },
+      });
+      ids.push(sent.body.id);
+    }
+    return { a, b, conversationId, ids };
+  }
+
+  it("pins up to four, shows them in the banner, and refuses the fifth", async () => {
+    const { a, b, conversationId, ids } = await chatWithMessages(5);
+    for (let i = 0; i < 4; i += 1) {
+      const pinned = await api(`/conversations/${conversationId}/pins`, {
+        token: a.token,
+        body: { message_id: ids[i], duration_seconds: 604800 },
+      });
+      expect(pinned.status).toBe(201);
+    }
+    const fifth = await api(`/conversations/${conversationId}/pins`, {
+      token: a.token,
+      body: { message_id: ids[4] },
+    });
+    expect(fifth.status).toBe(409);
+    expect(fifth.body.error.message).toBe("A chat can hold 4 pinned messages. Unpin one first.");
+
+    const banner = await api(`/conversations/${conversationId}/pins`, { token: b.token });
+    expect(banner.status).toBe(200);
+    expect(banner.body.items.length).toBe(4);
+    expect(banner.body.limit).toBe(4);
+    expect(banner.body.items[0].message.body).toBe("رسالة 3");
+
+    // The conversation view carries the banner too, so opening a chat needs no second call.
+    const view = await api(`/conversations/${conversationId}`, { token: b.token });
+    expect(view.body.pins.length).toBe(4);
+  });
+
+  it("unpins, and a pin with a duration unpins itself", async () => {
+    const { a, conversationId, ids } = await chatWithMessages(2);
+    await api(`/conversations/${conversationId}/pins`, { token: a.token, body: { message_id: ids[0], duration_seconds: 86400 } });
+    const removed = await api(`/conversations/${conversationId}/pins/${ids[0]}`, { method: "DELETE", token: a.token });
+    expect(removed.status).toBe(204);
+    const empty = await api(`/conversations/${conversationId}/pins`, { token: a.token });
+    expect(empty.body.items.length).toBe(0);
+
+    // A pin whose expiry has passed is gone from the banner without anyone unpinning it.
+    await api(`/conversations/${conversationId}/pins`, { token: a.token, body: { message_id: ids[1] } });
+    await env.DB.prepare(`UPDATE pinned_messages SET expires_at = ? WHERE message_id = ?`)
+      .bind("2020-01-01T00:00:00.000Z", ids[1])
+      .run();
+    const after = await api(`/conversations/${conversationId}/pins`, { token: a.token });
+    expect(after.body.items.length).toBe(0);
+  });
+
+  it("lets any member of a direct chat pin, and only the owner or an admin in a group", async () => {
+    const a = await newUser("أحمد");
+    const b = await newUser("مريم");
+    const c = await newUser("يوسف");
+    const { conversationId: groupConversation } = await makeGroup(a, [b, c]);
+    const sent = await api(`/conversations/${groupConversation}/messages`, {
+      token: a.token,
+      body: { client_id: "pin-group-1", type: "text", body: "في المجموعة" },
+    });
+    const byMember = await api(`/conversations/${groupConversation}/pins`, {
+      token: b.token,
+      body: { message_id: sent.body.id },
+    });
+    expect(byMember.status).toBe(403);
+    expect(byMember.body.error.message).toBe("Only the owner or an admin can pin a message in this group.");
+    const byOwner = await api(`/conversations/${groupConversation}/pins`, {
+      token: a.token,
+      body: { message_id: sent.body.id },
+    });
+    expect(byOwner.status).toBe(201);
+  });
+});

@@ -451,6 +451,34 @@ answers `403` ("Only the owner or an admin can change this group's permissions."
 `GET /groups/{id}` returns all four as booleans, plus `my_role` and `my_permissions`, so a composer
 can disable itself for a member who may not post. The owner is never limited by either layer.
 
+### Pinned messages
+
+Up to four live pins per conversation. Each pin carries its own expiry; the banner reads the live
+ones.
+
+- `POST /conversations/{id}/pins` `{ "message_id": "...", "duration_seconds"?: 604800 }` →
+  `201 {"conversation_id","message_id","pinned_at","expires_at"}`.
+  `duration_seconds` is `0` (until unpinned), `86400` (24 hours), `604800` (7 days, the default when
+  omitted) or `2592000` (30 days); anything else is `400`. Pinning the same message again replaces
+  its pin and its expiry rather than adding a second.
+  A fifth live pin → `409` ("A chat can hold 4 pinned messages. Unpin one first."). The oldest is
+  never pushed out silently: the client has to unpin something.
+  A message that does not exist, was deleted, or has already disappeared → `404`.
+- `GET /conversations/{id}/pins` → `{"items":[{"message": Message, "pinned_at", "expires_at", "pinned_by"}],"limit":4,"next_cursor":null}`,
+  newest pin first. A pin whose message has disappeared or been deleted drops out rather than
+  showing as an empty card.
+- `DELETE /conversations/{id}/pins/{message_id}` → `204`.
+- `GET /conversations/{id}` also carries `pins` in the same shape, so opening a chat fills the
+  banner without a second call.
+
+Who may pin: any member of a direct chat; in a group, the owner or an admin with `can_edit_info`,
+because the banner is for everyone. A plain member gets `403` ("Only the owner or an admin can pin a
+message in this group."). Unpinning follows the same rule. A pin whose `expires_at` has passed is
+gone from the banner, and the 03:00 UTC cron deletes the row.
+
+Every pin and unpin emits a `conversation.pins` event to the conversation members with
+`{conversation_id, message_id, pinned}`.
+
 ### Disappearing messages
 
 A per-group timer, `disappearing_seconds`, default `0` (off). The only accepted values are `0`,
