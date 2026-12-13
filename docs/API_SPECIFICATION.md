@@ -943,6 +943,27 @@ free TURN relay available to this project, so a call connects peer to peer over 
 fallback (audio only, engaged only after ICE fails) is the second stage. A call still ringing after
 45 seconds is a missed call by the server's decision and shows as missed in both people's logs.
 
+## 6f.1 Pins: order and who may unpin
+
+`GET /v1/conversations/{id}/pins` returns `items` **newest-pinned first**: the pin at index 0 is the
+one the banner shows as ١, and the list pages down from there. Ordering is by `pinned_at` descending,
+so re-pinning an older message moves it to the front. A chat holds at most three live pins, each with
+its own `expires_at`, and a pin whose message has since been deleted or has expired drops out of the
+list rather than appearing as an empty card.
+
+Who may pin and unpin:
+
+| conversation | pin | unpin |
+| --- | --- | --- |
+| direct | either participant | either participant |
+| group | the owner, or an admin whose `can_edit_info` right is on | the same people |
+
+A group member who is neither owner nor admin is refused with `403`. In a direct chat the banner
+belongs to both people, so either may remove a pin: restricting unpin to whoever pinned it would let
+one person leave a pin the other cannot take down. The design side should draw the unpin control for
+both participants in a direct chat and for owner and admins in a group, and hide it for a plain
+member.
+
 ## 6g. Reports, and the queue behind them
 
 `POST /v1/reports` accepts `target_type` of `user`, `message`, `group` or `status`. A message report

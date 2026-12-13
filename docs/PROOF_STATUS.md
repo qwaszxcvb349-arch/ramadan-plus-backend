@@ -26,6 +26,8 @@ A test suite passing is not a substitute for a live call, and this file never pr
 | mentions | live | live run |
 | replies and the quote object | live | view-once proof, step 17 |
 | pinned messages | live | live run (pin, list, unpin, expiry) |
+| pins: newest-first order, three-pin limit | live | live run: order `[رسالة 3, رسالة 2, رسالة 1]`, fourth pin 409 |
+| pins: who may unpin (direct: either side; group: owner or admin) | live | live run: other participant 204, plain member 403 |
 | disappearing messages | live | live run with two accounts |
 | reactions (store, one per person, aggregate) | live | live run: add, replace, remove, aggregate |
 | `message.reaction` socket event | live | same run, event received on the other socket |

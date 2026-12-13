@@ -707,7 +707,12 @@ chat.get("/conversations/:id/messages", requireAuth, async (c) => {
 
 /** How long a pin lasts. 0 means until it is unpinned, stored as a far-off date. */
 const PIN_DURATIONS = [0, 86400, 604800, 2592000] as const;
-const PIN_LIMIT = 4;
+/**
+ * Three live pins per chat, which is what the client's banner expects: the newest is ١ and the list
+ * pages down from there. It was four, which nobody had designed for; the number now matches the rule
+ * the design side is drawing rather than the other way round.
+ */
+const PIN_LIMIT = 3;
 const PIN_FOREVER = "9999-12-31T23:59:59.000Z";
 
 /** The live pins of a conversation, newest pin first, with the message each one holds. */
