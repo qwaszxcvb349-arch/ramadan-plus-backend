@@ -20,6 +20,19 @@ const ALLOWED: Record<string, { mime: string[]; limitKey: string }> = {
   // Video, so that a view-once video has something to seal. QuickTime is included because the
   // Android picker hands .mov files through unchanged.
   video: { mime: ["video/mp4", "video/quicktime"], limitKey: "MEDIA_MAX_VIDEO_BYTES" },
+  // A document is any file the phone's picker hands over that we can name and bound. The list is an
+  // allow-list on purpose: an unknown type is refused rather than stored and served back.
+  document: {
+    mime: [
+      "application/pdf",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      "application/zip",
+      "text/plain",
+    ],
+    limitKey: "MEDIA_MAX_DOCUMENT_BYTES",
+  },
 };
 
 /** Sniff the real type from magic bytes. The client's Content-Type is a claim, not evidence. */
@@ -34,6 +47,10 @@ export function sniffMime(bytes: Uint8Array): string | null {
     return "image/webp";
   }
   if (startsWith(0x4f, 0x67, 0x67, 0x53)) return "audio/ogg";
+  // Documents. A PDF says so in its first bytes; every OOXML file is a zip; and a file that is
+  // valid UTF-8 without control characters is text.
+  if (startsWith(0x25, 0x50, 0x44, 0x46)) return "application/pdf";
+  if (startsWith(0x50, 0x4b, 0x03, 0x04)) return "application/zip";
   if (startsWith(0x49, 0x44, 0x33)) return "audio/mpeg";
   if (bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
     // An MP4 container is used for both voice notes and video. The brand at offset 8 is what tells
@@ -45,7 +62,28 @@ export function sniffMime(bytes: Uint8Array): string | null {
   }
   if (startsWith(0xff, 0xfb) || startsWith(0xff, 0xf3) || startsWith(0xff, 0xf2)) return "audio/mpeg";
   if (startsWith(0xff, 0xf1) || startsWith(0xff, 0xf9)) return "audio/aac";
+  // Last: plain text. Checked after every binary signature so a text file that happens to start with
+  // "PK" is not mistaken for an archive.
+  if (looksLikeText(bytes)) return "text/plain";
   return null;
+}
+
+/** UTF-8 without NUL or control characters other than tab and newline. */
+export function looksLikeText(bytes: Uint8Array): boolean {
+  if (bytes.length === 0) return false;
+  let control = 0;
+  for (let i = 0; i < bytes.length; i += 1) {
+    const byte = bytes[i] as number;
+    if (byte === 0) return false;
+    if (byte < 9 || (byte > 13 && byte < 32)) control += 1;
+  }
+  if (control > bytes.length * 0.01) return false;
+  try {
+    new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 mediaRoutes.post("/media", requireAuth, async (c) => {
@@ -75,10 +113,14 @@ mediaRoutes.post("/media", requireAuth, async (c) => {
     throw errors.validation({ view_once: "A status cannot be view-once." });
   }
   const rule = ALLOWED[kind];
-  if (!rule) throw errors.validation({ kind: "kind must be image, voice, sticker or video." });
+  if (!rule) throw errors.validation({ kind: "kind must be image, voice, sticker, video or document." });
   const raw = form.get("file");
   if (!raw || typeof raw === "string") throw errors.validation({ file: "Missing file." });
-  const file = raw as unknown as { size: number; arrayBuffer(): Promise<ArrayBuffer> };
+  const file = raw as unknown as { size: number; arrayBuffer(): Promise<ArrayBuffer>; name?: string };
+  // The name the sender's picker gave it. Trimmed to a sane length and stripped of any path, so a
+  // filename can never become a path on the way back out.
+  const filename = kind === "document" ? (file.name ?? "").split("/").pop()?.split("\\").pop()?.slice(0, 120) || null : null;
+  if (kind === "document" && !filename) throw errors.validation({ file: "A document needs a file name." });
 
   const limit = Number((c.env as any)[rule.limitKey] ?? 8 * 1024 * 1024);
   if (file.size > limit) throw errors.tooLarge(`File exceeds ${limit} bytes.`);
@@ -111,16 +153,28 @@ mediaRoutes.post("/media", requireAuth, async (c) => {
     );
   }
 
+  // The whole project shares 1 GB of KV on the free plan. Per-account limits do not protect the
+  // wall, so the wall itself is checked and reported as what it is rather than as a failed upload.
+  const total = await c.env.DB.prepare(`SELECT COALESCE(SUM(byte_size), 0) AS bytes FROM media`).first<{ bytes: number }>();
+  const STORAGE_CEILING_BYTES = Number((c.env as any).MEDIA_TOTAL_CEILING_BYTES ?? 1024 * 1024 * 1024);
+  if ((total?.bytes ?? 0) + bytes.byteLength > STORAGE_CEILING_BYTES) {
+    throw errors.coded(
+      "storage_full",
+      507,
+      `The server has reached its ${Math.round(STORAGE_CEILING_BYTES / (1024 * 1024))} MB storage limit. Delete some files, or try again later.`,
+    );
+  }
+
   const id = newId();
   const key = `media/${user.id}/${id}`;
   const now = new Date().toISOString();
   const expiresAt = purpose === "status" ? new Date(Date.now() + STATUS_TTL_SECONDS * 1000).toISOString() : null;
   await putMedia(c.env, key, bytes, mime, purpose === "status" ? STATUS_TTL_SECONDS : undefined);
   await c.env.DB.prepare(
-    `INSERT INTO media (id, owner_id, kind, mime_type, byte_size, r2_key, created_at, expires_at, view_once_state)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO media (id, owner_id, kind, mime_type, byte_size, r2_key, created_at, expires_at, view_once_state, filename)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
-    .bind(id, user.id, kind, mime, bytes.byteLength, key, now, expiresAt, viewOnce ? "sealed" : null)
+    .bind(id, user.id, kind, mime, bytes.byteLength, key, now, expiresAt, viewOnce ? "sealed" : null, filename)
     .run();
 
   return c.json(
@@ -134,6 +188,7 @@ mediaRoutes.post("/media", requireAuth, async (c) => {
       duration_ms: null,
       // A sealed file has no usable url: the only way in is a grant minted by opening the message.
       url: viewOnce ? null : mediaUrl(c, id),
+      filename: filename ?? null,
       view_once: viewOnce,
       created_at: now,
       expires_at: expiresAt,
@@ -171,6 +226,14 @@ mediaRoutes.get("/media/:mediaId", requireAuth, async (c) => {
     }
   }
   if (!allowed) {
+    // A starred file stays readable to the person who starred it, even after the message that
+    // carried it is gone. That is the promise a star makes.
+    const starred = await c.env.DB.prepare(`SELECT 1 AS ok FROM starred_messages WHERE media_id = ? AND user_id = ? LIMIT 1`)
+      .bind(id, user.id)
+      .first();
+    allowed = !!starred;
+  }
+  if (!allowed) {
     // Avatar images are readable by anyone signed in; nothing else is.
     const avatar = await c.env.DB.prepare(`SELECT 1 AS ok FROM users WHERE avatar_media_id = ? LIMIT 1`).bind(id).first();
     allowed = !!avatar;
@@ -192,6 +255,12 @@ mediaRoutes.get("/media/:mediaId", requireAuth, async (c) => {
 
   const object = await getMedia(c.env, row.r2_key, row.mime_type);
   if (!object) throw errors.notFound();
+  if (row.kind === "document" && row.filename) {
+    // A document downloads with the name it was sent under, and never renders inline.
+    const response = new Response(object.body, object);
+    response.headers.set("Content-Disposition", `attachment; filename="${row.filename.replace(/"/g, "")}"`);
+    return response;
+  }
   return object;
 });
 

@@ -235,6 +235,8 @@ async function serializeMessage(
           url: row.view_once === 1 ? null : mediaUrl(c, row.media_id),
           kind: row.media_kind,
           mime_type: row.media_mime,
+          filename: row.media_filename ?? null,
+          byte_size: row.media_byte_size ?? null,
         }
       : null,
     metadata: row.metadata ? JSON.parse(row.metadata) : {},
@@ -267,6 +269,9 @@ async function serializeMessage(
     expires_at: row.expires_at ?? null,
     state: row.state ?? "sent",
     created_at: row.created_at,
+    // A forward is the server's fact, not a label the client paints on: the row carries it.
+    forwarded: row.forwarded === 1,
+    forward_count: row.forward_count ?? 0,
     edited_at: row.edited_at ?? null,
     // A marker the client draws without having to compare two dates.
     edited: !!row.edited_at,
@@ -280,7 +285,8 @@ async function serializeMessage(
 // nothing, which is the exact failure this table was rebuilt to prevent.
 const MESSAGE_SELECT = `
   SELECT m.*, u.display_name, u.avatar_media_id,
-         md.kind AS media_kind, md.mime_type AS media_mime,
+         md.kind AS media_kind, md.mime_type AS media_mime, md.filename AS media_filename,
+         md.byte_size AS media_byte_size,
          md.view_once_state, md.view_once_expires_at, md.view_once_opened_at, md.view_once_opened_by
     FROM messages m
     LEFT JOIN users u ON u.id = m.sender_id
@@ -311,11 +317,17 @@ export async function purgeExpiredMessages(env: Env): Promise<number> {
   if (rows.length === 0) return 0;
   for (const row of rows) {
     if (row.media_id) {
-      const media = await env.DB.prepare(`SELECT r2_key FROM media WHERE id = ?`)
+      // A star keeps its file: the message goes, the bytes stay while somebody still holds a copy.
+      const starred = await env.DB.prepare(`SELECT 1 AS ok FROM starred_messages WHERE media_id = ? LIMIT 1`)
         .bind(row.media_id)
-        .first<{ r2_key: string }>();
-      if (media) await deleteMedia(env, media.r2_key);
-      await env.DB.prepare(`DELETE FROM media WHERE id = ?`).bind(row.media_id).run();
+        .first();
+      if (!starred) {
+        const media = await env.DB.prepare(`SELECT r2_key FROM media WHERE id = ?`)
+          .bind(row.media_id)
+          .first<{ r2_key: string }>();
+        if (media) await deleteMedia(env, media.r2_key);
+        await env.DB.prepare(`DELETE FROM media WHERE id = ?`).bind(row.media_id).run();
+      }
     }
     await env.DB.prepare(`DELETE FROM messages WHERE id = ?`).bind(row.id).run();
   }
@@ -977,6 +989,7 @@ chat.post("/conversations/:id/messages", requireAuth, async (c) => {
         "video",
         "voice",
         "sticker",
+        "document",
         "gift",
         "card",
         "achievement",
@@ -1026,7 +1039,7 @@ chat.post("/conversations/:id/messages", requireAuth, async (c) => {
   }
   if (typeof body.body === "string") body.body = body.body.trim();
   if (body.type === "text" && !body.body) throw errors.validation({ body: "Text messages need a body." });
-  if (["image", "voice", "sticker"].includes(body.type) && !body.media_id) {
+  if (["image", "video", "voice", "sticker", "document"].includes(body.type) && !body.media_id) {
     throw errors.validation({ media_id: "This message type needs media_id." });
   }
   if (body.media_id) {
@@ -1342,6 +1355,184 @@ export async function purgeExpiredViewOnce(env: Env): Promise<{ expired: number;
   const grants = await env.DB.prepare(`DELETE FROM view_once_grants WHERE expires_at <= ?`).bind(now).run();
   return { expired, unsent, grants: grants.meta?.changes ?? 0 };
 }
+
+/**
+ * Forward a message into one or more conversations.
+ *
+ * The marker is stored on the new row (`forwarded`, `forwarded_from`, `forward_count`), so a client
+ * that draws "forwarded" is drawing a fact. A view-once message cannot be forwarded: forwarding it
+ * would be a second copy of a one-time file, which is the one thing the flag exists to prevent.
+ * Media is reused rather than re-uploaded, and the file stays readable by the members of every
+ * conversation it appears in.
+ */
+chat.post("/messages/:id/forward", requireAuth, async (c) => {
+  const { user } = auth(c);
+  await enforceRateLimit(c.env, "message-forward", user.id, 30, 3600);
+  const body = await parseJson(
+    c,
+    z.object({ conversation_ids: z.array(z.string().min(1).max(40)).min(1).max(10) }),
+  );
+  const source = await c.env.DB.prepare(`SELECT * FROM messages WHERE id = ?`).bind(c.req.param("id")).first<any>();
+  if (!source || source.deleted_at) throw errors.notFound();
+  if (!(await conversationMember(c.env, source.conversation_id, user.id))) throw errors.notFound();
+  if (source.expires_at && source.expires_at <= nowIso()) throw errors.notFound();
+  if (source.view_once === 1) {
+    throw errors.coded(
+      "view_once_not_forwardable",
+      409,
+      "A view-once message cannot be forwarded: that would be a second copy of a one-time file.",
+    );
+  }
+
+  const created: { conversation_id: string; message_id: string }[] = [];
+  for (const conversationId of [...new Set(body.conversation_ids)]) {
+    const conversation = await c.env.DB.prepare(`SELECT id, type, group_id FROM conversations WHERE id = ?`)
+      .bind(conversationId)
+      .first<any>();
+    if (!conversation || !(await conversationMember(c.env, conversation.id, user.id))) throw errors.notFound();
+
+    // The same send rules apply as for a new message: a group where only admins may speak is not
+    // bypassed by forwarding.
+    if (conversation.type === "group" && conversation.group_id) {
+      const found = await c.env.DB.prepare(
+        `SELECT gm.role, g.members_can_send, r.can_send_messages
+           FROM group_members gm JOIN groups g ON g.id = gm.group_id
+           LEFT JOIN group_admin_rights r ON r.group_id = gm.group_id AND r.user_id = gm.user_id
+          WHERE gm.group_id = ? AND gm.user_id = ?`,
+      )
+        .bind(conversation.group_id, user.id)
+        .first<{ role: string; members_can_send: number; can_send_messages: number | null }>();
+      if (found?.role === "admin" && found.can_send_messages === 0) {
+        throw errors.forbidden("This admin does not have the send-messages permission in this group.");
+      }
+      if (found?.role === "member" && found.members_can_send === 0) {
+        throw errors.forbidden("Only admins can send messages in this group.");
+      }
+    }
+
+    const id = newId();
+    const now = nowIso();
+    const forwardCount = Math.min(99, (source.forward_count ?? 0) + 1);
+    await c.env.DB.prepare(
+      `INSERT INTO messages (id, conversation_id, seq, sender_id, type, body, media_id, metadata,
+                             client_id, created_at, forwarded, forwarded_from, forward_count)
+       SELECT ?1, ?2, COALESCE(MAX(seq), 0) + 1, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, ?10, ?11
+         FROM messages WHERE conversation_id = ?2`,
+    )
+      .bind(
+        id,
+        conversation.id,
+        user.id,
+        source.type,
+        source.body ?? null,
+        source.media_id ?? null,
+        source.metadata ?? null,
+        `forward-${id}`,
+        now,
+        source.id,
+        forwardCount,
+      )
+      .run();
+    // The original learns how far it travelled.
+    await c.env.DB.prepare(`UPDATE messages SET forward_count = ? WHERE id = ?`)
+      .bind(forwardCount, source.id)
+      .run();
+    const stored = await c.env.DB.prepare(`${MESSAGE_SELECT} WHERE m.id = ?`).bind(id).first<any>();
+    const message = await serializeMessage(
+      c,
+      c.env,
+      stored,
+      undefined,
+      ...(await mentionContext(c, c.env, [stored])),
+      await messageExtras(c, c.env, [stored]),
+    );
+    notify(c, c.env, await conversationMemberIds(c.env, conversation.id), "message.new", message);
+    created.push({ conversation_id: conversation.id, message_id: id });
+  }
+  return c.json({ forwarded: created }, 201);
+});
+
+/**
+ * Star a message.
+ *
+ * The star keeps its own copy: the text, the sender's name, the media reference and the kind. A
+ * message deleted afterwards still shows in the starred list, and its file is not swept while a star
+ * points at it, which is what makes the star worth having.
+ */
+chat.put("/messages/:id/star", requireAuth, async (c) => {
+  const { user } = auth(c);
+  const row = await c.env.DB.prepare(
+    `SELECT m.*, u.display_name, md.kind AS media_kind, md.mime_type AS media_mime, md.filename AS media_filename
+       FROM messages m LEFT JOIN users u ON u.id = m.sender_id LEFT JOIN media md ON md.id = m.media_id
+      WHERE m.id = ?`,
+  )
+    .bind(c.req.param("id"))
+    .first<any>();
+  if (!row || row.deleted_at) throw errors.notFound();
+  if (!(await conversationMember(c.env, row.conversation_id, user.id))) throw errors.notFound();
+  const snapshot = JSON.stringify({
+    message_id: row.id,
+    conversation_id: row.conversation_id,
+    sender_id: row.sender_id,
+    sender_name: row.display_name ?? null,
+    type: row.type,
+    body: row.body ?? null,
+    media_kind: row.media_kind ?? null,
+    mime_type: row.media_mime ?? null,
+    filename: row.media_filename ?? null,
+    sent_at: row.created_at,
+  });
+  await c.env.DB.prepare(
+    `INSERT INTO starred_messages (user_id, message_id, conversation_id, media_id, snapshot, starred_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(user_id, message_id) DO UPDATE SET snapshot = excluded.snapshot, starred_at = excluded.starred_at`,
+  )
+    .bind(user.id, row.id, row.conversation_id, row.media_id ?? null, snapshot, nowIso())
+    .run();
+  return c.json({ message_id: row.id, starred: true });
+});
+
+chat.delete("/messages/:id/star", requireAuth, async (c) => {
+  const { user } = auth(c);
+  const result = await c.env.DB.prepare(`DELETE FROM starred_messages WHERE user_id = ? AND message_id = ?`)
+    .bind(user.id, c.req.param("id"))
+    .run();
+  if ((result.meta?.changes ?? 0) === 0) throw errors.notFound();
+  return c.body(null, 204);
+});
+
+/** Everything this person starred, newest first, rendered from the snapshot. */
+chat.get("/stars", requireAuth, async (c) => {
+  const { user } = auth(c);
+  const rows = await c.env.DB.prepare(
+    `SELECT * FROM starred_messages WHERE user_id = ? ORDER BY starred_at DESC LIMIT 200`,
+  )
+    .bind(user.id)
+    .all<any>();
+  const items = (rows.results ?? []).map((row) => {
+    const snapshot = JSON.parse(row.snapshot);
+    return {
+      ...snapshot,
+      starred_at: row.starred_at,
+      // Whether the original still exists: a starred message outlives its message, and the client
+      // can offer "go to message" only when there is one to go to.
+      message_exists: false,
+      media_url: row.media_id ? mediaUrl(c, row.media_id) : null,
+    };
+  });
+  if (items.length > 0) {
+    const ids = items.map((item) => item.message_id);
+    const placeholders = ids.map(() => "?").join(",");
+    const alive = await c.env.DB.prepare(
+      `SELECT id FROM messages WHERE id IN (${placeholders}) AND deleted_at IS NULL`,
+    )
+      .bind(...ids)
+      .all<{ id: string }>();
+    const live = new Set((alive.results ?? []).map((row) => row.id));
+    for (const item of items) item.message_exists = live.has(item.message_id);
+  }
+  return c.json({ items, next_cursor: null });
+});
 
 /**
  * Edit a message. The sender only, within fifteen minutes, and only the words.

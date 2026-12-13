@@ -380,7 +380,9 @@ CREATE TABLE IF NOT EXISTS media (
   view_once_state       TEXT,
   view_once_expires_at  TEXT,
   view_once_opened_at   TEXT,
-  view_once_opened_by   TEXT
+  view_once_opened_by   TEXT,
+  -- The name a document was uploaded with, returned to the client and used on download.
+  filename              TEXT
 );
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -403,7 +405,11 @@ CREATE TABLE IF NOT EXISTS messages (
   -- When this message stops existing, from the group timer in force when it was sent. NULL = never.
   expires_at          TEXT,
   -- 1 when the media may be opened exactly once. See migrations/0026_view_once.sql.
-  view_once           INTEGER NOT NULL DEFAULT 0
+  view_once           INTEGER NOT NULL DEFAULT 0,
+  -- Forwarding, recorded on the row so the label is a server fact. See migrations/0030.
+  forwarded           INTEGER NOT NULL DEFAULT 0,
+  forwarded_from      TEXT,
+  forward_count       INTEGER NOT NULL DEFAULT 0
 );
 
 -- @mentions. One row per (message, mentioned person), ids only, so a rename does not break a
@@ -899,3 +905,17 @@ CREATE INDEX IF NOT EXISTS ix_calls_open ON calls(state, started_at);
 CREATE INDEX IF NOT EXISTS ix_calls_caller ON calls(caller_id, started_at);
 CREATE INDEX IF NOT EXISTS ix_calls_callee ON calls(callee_id, started_at);
 CREATE INDEX IF NOT EXISTS ix_reports_status ON reports(status, created_at);
+
+-- A star keeps its own copy of what was starred. See migrations/0030.
+CREATE TABLE IF NOT EXISTS starred_messages (
+  user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  message_id      TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  -- Kept so the star can still serve the file after the message is gone.
+  media_id        TEXT,
+  snapshot        TEXT NOT NULL,
+  starred_at      TEXT NOT NULL,
+  PRIMARY KEY (user_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS ix_starred_user ON starred_messages(user_id, starred_at);
+CREATE INDEX IF NOT EXISTS ix_starred_message ON starred_messages(message_id);

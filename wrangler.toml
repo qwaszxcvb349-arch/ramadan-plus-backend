@@ -51,6 +51,10 @@ MEDIA_MAX_IMAGE_BYTES = "8388608"
 MEDIA_MAX_VOICE_BYTES = "5242880"
 MEDIA_MAX_STICKER_BYTES = "1048576"
 MEDIA_MAX_VIDEO_BYTES = "26214400"
+# Documents: 10 MB per file and 50 MB per account, with a 1 GB wall for the whole project.
+MEDIA_MAX_DOCUMENT_BYTES = "10485760"
+MEDIA_TOTAL_CEILING_BYTES = "1073741824"
+MEDIA_USER_QUOTA_BYTES = "52428800"
 # The one account allowed to read the report queue. Empty means the queue is disabled and the routes
 # say so. The app side fills this with the owner's user id at deploy time.
 REPORTS_OWNER_USER_ID = ""

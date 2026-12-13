@@ -989,6 +989,39 @@ stored: true}`), never that it was reviewed.
 What is proven and how: [docs/PROOF_STATUS.md](PROOF_STATUS.md), one row per feature with the
 strongest evidence that exists - live against the deployed worker, sandbox only, or not proven.
 
+## 6h. Edit, forward, stars and documents
+
+**Edit.** `PATCH /v1/messages/{id}` with `{body, mentions?}`. Sender only, within fifteen minutes of
+sending (`409 edit_window_closed` after that), not on a deleted or expired message. The edit changes
+the words and the mentions and nothing else: `reply_to` is immutable, because changing what a message
+answers would rewrite the thread around it. Mentions are re-resolved against the conversation's
+members, so an edit can never link to somebody outside the thread, and **an edit notifies nobody** -
+no mention alert, no push. The payload carries `edited: true` and `edited_at`, and the other side is
+told by the socket event `message.edited`.
+
+**Forward.** `POST /v1/messages/{id}/forward` with `{conversation_ids: [...]}` (up to ten). The copy
+carries `forwarded: true`, `forwarded_from` (the original's id) and `forward_count`, all stored on the
+row, so the label is the server's fact rather than something a client paints on. Media is reused, not
+re-uploaded. Refused: forwarding a **view-once** message (`409 view_once_not_forwardable`, since that
+would be a second copy of a one-time file), a target conversation the caller is not in (`404`), and a
+group where the caller may not speak (the same send rules as a new message).
+
+**Stars.** `PUT /v1/messages/{id}/star`, `DELETE /v1/messages/{id}/star`, `GET /v1/stars`. The star
+keeps its **own snapshot** - text, sender name, type, media kind, filename, when it was sent - so the
+starred list still renders after the message is deleted, and a file a star points at is not swept
+while the star exists. `GET /v1/stars` returns `message_exists` per item, so the client offers "go to
+message" only when there is a message to go to.
+
+**Documents.** `POST /v1/media` with `kind=document` and the file's own name. Allow-list:
+`application/pdf`, the three OOXML types (which sniff as zip), `application/zip` and `text/plain`;
+anything else is `415`. Caps, from the free tier rather than from taste: **10 MB per file**
+(`MEDIA_MAX_DOCUMENT_BYTES`), **50 MB per account** (`MEDIA_USER_QUOTA_BYTES`), and a **1 GB wall for
+the whole project** which answers `507 storage_full` with the number in the message rather than
+failing silently. The upload response carries `filename` and `byte_size`; a download sends
+`Content-Disposition: attachment` with the name it was sent under, so a document never renders inline.
+Message type `document` requires `media_id`, and the message payload carries `media.filename` and
+`media.byte_size` so the bubble can show both before anyone downloads anything.
+
 ## 7. Points, levels, badges, certificates
 
 Points are **server-authoritative**. The app never sends an amount. It reports an event; the
