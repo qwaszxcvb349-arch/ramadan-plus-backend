@@ -622,14 +622,22 @@ Conversation = {
 ```json
 {
   "client_id": "uuid-v4 from the app, idempotency key",
-  "type": "text" | "image" | "voice" | "sticker" | "gift" | "card" | "achievement" | "quran_position" | "khatma_share",
+  "type": "text" | "image" | "video" | "image_once" | "video_once" | "voice" | "sticker" | "document" | "gift" | "card" | "achievement" | "quran_position" | "khatma_share",
   "body": "text for type=text",
   "media_id": "string for image/voice/sticker",
   "metadata": { "any": "type specific" },
   "reply_to_message_id": "string | null",
-  "mentions": ["user_id", "..."]
+  "mentions": ["user_id", "..."],
+  "view_once": true
 }
 ```
+
+`image_once` and `video_once` are the sealed forms of `image` and `video`: the server sets
+`view_once` for them, stores `type` exactly as sent so the thread's bubble kind reads back correctly,
+and refuses a once-type wrapped around the other kind of file with `422 view_once_type_mismatch`.
+`POST /v1/media` accepts the same two as `kind` and seals the file at upload, so a client that prefers
+one field to two does not have to send `view_once` anywhere. Both spellings work at once. The full
+view-once contract is section 6d and `docs/VIEW_ONCE.md`.
 `mentions` is optional and may be omitted. Each id must be a member of the conversation at send
 time; an id that is not a member is dropped rather than rejecting the send, so a stale picker can
 never fail a message. At most 50 ids are accepted and the first 20 are kept, with duplicates
