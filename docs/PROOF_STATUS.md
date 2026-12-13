@@ -1,0 +1,52 @@
+# What is proven, and how
+
+One row per feature on the server side, with the strongest evidence that exists for it. Three values,
+and only three:
+
+- **live** - a real request or real socket event against the deployed worker, with the response
+  recorded in a report to the app side.
+- **sandbox** - the test suite and the local runtime only. The code may be right; nobody has watched
+  it work on the real worker.
+- **not proven** - written, or designed, and nothing has exercised it.
+
+A test suite passing is not a substitute for a live call, and this file never pretends otherwise.
+
+| feature | status | evidence |
+| --- | --- | --- |
+| accounts, devices, anonymous auth, refresh | live | two-account proof run against the worker |
+| profile, settings, read-receipts toggle | live | used by the view-once receipt proof |
+| friends, requests, blocks | live | used by every two-account proof since |
+| direct conversations | live | used by every two-account proof since |
+| groups: create, invite, accept, leave, remove | live | two-account group proof |
+| group admin rights and the four member switches | live | per-switch live run |
+| group join requests | live | live run with system lines |
+| group invite link and reset | live | live run |
+| messages: text, image, voice, sticker, video | live | view-once proof (image, video), media tests |
+| media upload, download, delete, quota | live | view-once proof |
+| mentions | live | live run |
+| replies and the quote object | live | view-once proof, step 17 |
+| pinned messages | live | live run (pin, list, unpin, expiry) |
+| disappearing messages | live | live run with two accounts |
+| reactions (store, one per person, aggregate) | live | live run: add, replace, remove, aggregate |
+| `message.reaction` socket event | live | same run, event received on the other socket |
+| cross-conversation search | live | live run |
+| channels: 15 routes plus the landing page | live | per-route live run, 19 checks |
+| group reminders: delivery, stale, daily | live | two cron ticks, notifications read back |
+| view-once: open, grant, refusals, expiry, receipt | live | 17 numbered live calls |
+| view-once: the media path after the grant | live | bytes served once, 12 bytes, then 410 |
+| calls: ring, answer, decline, end, signal relay | live | 17 numbered live calls |
+| calls: missed-call timeout, both logs | live | same run, steps 13-16 |
+| calls: media between two phones | **not proven** | no WebRTC stack in the sandbox and one egress address; the SDP and ICE in the proof were hand-written payloads the server relayed |
+| calls: relay fallback over Durable Objects | not proven | not built |
+| message edit | not proven | not built |
+| forward with a forwarded marker | not proven | not built |
+| starred messages | not proven | not built |
+| documents and a general file kind | not proven | not built |
+| reports: row recorded | sandbox | route exists, never exercised live |
+| reports: state, snapshot, owner-only queue | not proven | being built |
+| push: FCM credential accepted | live | Google answered `UNREGISTERED` for a fake token, which only a valid credential produces |
+| push: a real notification on a real phone | **not proven** | no phone has ever registered a token; `push_tokens` has had zero rows |
+| AI assistant: answers, declines, cap | sandbox | test suite only; no live model call recorded |
+| self-heal intake | sandbox | test suite only |
+
+Anything not in this table has not been claimed anywhere.

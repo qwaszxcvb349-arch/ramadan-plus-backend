@@ -251,6 +251,15 @@ social.delete("/blocks/:userId", requireAuth, async (c) => {
   return c.body(null, 204);
 });
 
+/**
+ * Report something. The row keeps a copy of what was reported, because the point of a report is
+ * that it outlives the message: the sender can delete it a minute later and the evidence has to
+ * still exist.
+ *
+ * A message report is only accepted from someone who can actually see the message, and the
+ * snapshot is taken from the database rather than from the request body: a reporter's copy of the
+ * text is not evidence, the server's copy is.
+ */
 social.post("/reports", requireAuth, async (c) => {
   const { user } = auth(c);
   await enforceRateLimit(c.env, "reports", user.id, 10, 86400);
@@ -264,14 +273,115 @@ social.post("/reports", requireAuth, async (c) => {
       note: z.string().max(1000).optional(),
     }),
   );
+
+  let snapshot: string | null = null;
+  if (body.target_type === "message") {
+    if (!body.target_id) throw errors.validation({ target_id: "A message report needs the message id." });
+    const message = await c.env.DB.prepare(
+      `SELECT m.id, m.conversation_id, m.sender_id, m.type, m.body, m.media_id, m.created_at, u.display_name
+         FROM messages m LEFT JOIN users u ON u.id = m.sender_id
+        WHERE m.id = ?`,
+    )
+      .bind(body.target_id)
+      .first<any>();
+    if (!message) throw errors.notFound();
+    const member = await c.env.DB.prepare(`SELECT 1 AS ok FROM conversation_members WHERE conversation_id = ? AND user_id = ?`)
+      .bind(message.conversation_id, user.id)
+      .first();
+    if (!member) throw errors.notFound();
+    snapshot = JSON.stringify({
+      message_id: message.id,
+      conversation_id: message.conversation_id,
+      sender_id: message.sender_id,
+      sender_name: message.display_name ?? null,
+      type: message.type,
+      body: message.body ?? null,
+      has_media: !!message.media_id,
+      sent_at: message.created_at,
+      snapshot_at: nowIso(),
+    });
+  } else if (body.target_type === "status" || body.target_type === "group") {
+    if (!body.target_id) throw errors.validation({ target_id: "This report needs a target id." });
+  }
+
   const id = newId();
   await c.env.DB.prepare(
-    `INSERT INTO reports (id, reporter_id, target_user_id, target_type, target_id, reason, note, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO reports (id, reporter_id, target_user_id, target_type, target_id, reason, note, created_at, snapshot)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
-    .bind(id, user.id, body.target_user_id, body.target_type, body.target_id ?? null, body.reason, body.note ?? null, nowIso())
+    .bind(
+      id,
+      user.id,
+      body.target_user_id,
+      body.target_type,
+      body.target_id ?? null,
+      body.reason,
+      body.note ?? null,
+      nowIso(),
+      snapshot,
+    )
     .run();
-  return c.json({ report_id: id }, 201);
+  // What the reporter is told is what actually happens: the report is saved, and this app has one
+  // person who reads them, not a moderation team. Saying "our team will review" would be a lie.
+  return c.json({ report_id: id, status: "open", stored: true }, 201);
+});
+
+/** The one account allowed to read the queue. Unset means the queue does not exist. */
+function requireQueueOwner(c: any) {
+  const { user } = auth(c);
+  const owner = c.env.REPORTS_OWNER_USER_ID;
+  if (!owner) {
+    throw errors.coded("reports_queue_disabled", 503, "The report queue is not configured on this server.");
+  }
+  if (user.id !== owner) throw errors.notFound();
+  return user;
+}
+
+/**
+ * The queue. Owner only, and it answers 404 to anybody else so its existence is not advertised.
+ *
+ * This is the honest version of "report": a report is stored with a snapshot, it sits in `open`
+ * until a person changes it, and the only person who can change it is the account named in
+ * REPORTS_OWNER_USER_ID. There is no team behind this, and nothing in the API pretends there is.
+ */
+social.get("/reports", requireAuth, async (c) => {
+  requireQueueOwner(c);
+  const status = c.req.query("status");
+  const where = status ? `WHERE status = ?` : "";
+  const limit = Math.min(Number(c.req.query("limit") ?? 50), 200);
+  const statement = c.env.DB.prepare(
+    `SELECT * FROM reports ${where} ORDER BY created_at DESC LIMIT ?`,
+  );
+  const rows = status
+    ? await statement.bind(status, limit).all<any>()
+    : await statement.bind(limit).all<any>();
+  const items = (rows.results ?? []).map((row) => ({
+    id: row.id,
+    reporter_id: row.reporter_id,
+    target_type: row.target_type,
+    target_id: row.target_id,
+    target_user_id: row.target_user_id,
+    reason: row.reason,
+    note: row.note,
+    status: row.status,
+    snapshot: row.snapshot ? JSON.parse(row.snapshot) : null,
+    created_at: row.created_at,
+    reviewed_at: row.reviewed_at ?? null,
+    reviewed_by: row.reviewed_by ?? null,
+  }));
+  return c.json({ items, next_cursor: null });
+});
+
+/** Move a report along. Owner only. `actioned` means something was actually done about it. */
+social.patch("/reports/:id", requireAuth, async (c) => {
+  const owner = requireQueueOwner(c);
+  const body = await parseJson(c, z.object({ status: z.enum(["open", "reviewed", "actioned"]) }));
+  const now = nowIso();
+  const result = await c.env.DB.prepare(`UPDATE reports SET status = ?, reviewed_at = ?, reviewed_by = ? WHERE id = ?`)
+    .bind(body.status, now, owner.id, c.req.param("id"))
+    .run();
+  if ((result.meta?.changes ?? 0) !== 1) throw errors.notFound();
+  return c.json({ id: c.req.param("id"), status: body.status, reviewed_at: now, reviewed_by: owner.id });
 });
 
 export default social;

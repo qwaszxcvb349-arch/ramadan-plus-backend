@@ -132,8 +132,13 @@ CREATE TABLE IF NOT EXISTS reports (
   target_id      TEXT,
   reason         TEXT NOT NULL,
   note           TEXT,
+  -- 'open' | 'reviewed' | 'actioned'. Set by the owner-only queue, never by the reporter.
   status         TEXT NOT NULL DEFAULT 'open',
-  created_at     TEXT NOT NULL
+  created_at     TEXT NOT NULL,
+  -- The message as it was when it was reported, so a deletion cannot erase the evidence.
+  snapshot       TEXT,
+  reviewed_at    TEXT,
+  reviewed_by    TEXT REFERENCES users(id) ON DELETE SET NULL
 );
 
 CREATE TABLE IF NOT EXISTS groups (
@@ -890,3 +895,4 @@ CREATE INDEX IF NOT EXISTS ix_calls_conversation ON calls(conversation_id, start
 CREATE INDEX IF NOT EXISTS ix_calls_open ON calls(state, started_at);
 CREATE INDEX IF NOT EXISTS ix_calls_caller ON calls(caller_id, started_at);
 CREATE INDEX IF NOT EXISTS ix_calls_callee ON calls(callee_id, started_at);
+CREATE INDEX IF NOT EXISTS ix_reports_status ON reports(status, created_at);

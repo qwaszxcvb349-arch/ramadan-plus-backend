@@ -43,6 +43,9 @@ MEDIA_MAX_IMAGE_BYTES = "8388608"
 MEDIA_MAX_VOICE_BYTES = "5242880"
 MEDIA_MAX_STICKER_BYTES = "1048576"
 MEDIA_MAX_VIDEO_BYTES = "26214400"
+# The one account allowed to read the report queue. Empty means the queue is disabled and the routes
+# say so. The app side fills this with the owner's user id at deploy time.
+REPORTS_OWNER_USER_ID = ""
 # GOOGLE_CLIENT_ID, JWT_SECRET and GROQ_API_KEY are Worker secrets:
 #   wrangler secret put GOOGLE_CLIENT_ID
 #   wrangler secret put JWT_SECRET

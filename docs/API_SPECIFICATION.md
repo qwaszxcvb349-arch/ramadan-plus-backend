@@ -943,6 +943,28 @@ free TURN relay available to this project, so a call connects peer to peer over 
 fallback (audio only, engaged only after ICE fails) is the second stage. A call still ringing after
 45 seconds is a missed call by the server's decision and shows as missed in both people's logs.
 
+## 6g. Reports, and the queue behind them
+
+`POST /v1/reports` accepts `target_type` of `user`, `message`, `group` or `status`. A message report
+stores a **snapshot** of the message as it was - sender, sender name, type, body, whether it carried
+media, and when it was sent - taken from the database, not from the reporter's request. The snapshot
+is why a report survives the message being deleted a minute later.
+
+A message report is refused with `404` to anyone who is not in that conversation: reporting is not a
+way to learn that a message exists.
+
+`GET /v1/reports` and `PATCH /v1/reports/{id}` are the queue. Both are **owner only**: the one
+account named in the `REPORTS_OWNER_USER_ID` Worker variable can read them, and everybody else gets
+`404`, so the queue does not advertise itself. With that variable empty the queue answers
+`503 reports_queue_disabled` and the app should not show a review promise at all.
+
+Report `status` is `open`, `reviewed` or `actioned`. This project has no moderation team, and the API
+does not pretend otherwise: the reporter is told the report was stored (`{report_id, status: "open",
+stored: true}`), never that it was reviewed.
+
+What is proven and how: [docs/PROOF_STATUS.md](PROOF_STATUS.md), one row per feature with the
+strongest evidence that exists - live against the deployed worker, sandbox only, or not proven.
+
 ## 7. Points, levels, badges, certificates
 
 Points are **server-authoritative**. The app never sends an amount. It reports an event; the

@@ -24,6 +24,11 @@ export interface Env {
   /** Service token for the developer agent that reads and closes self-heal incidents. Unset disables those routes. */
   SELF_HEAL_TOKEN?: string;
   /**
+   * The one account allowed to read the report queue. Unset means the queue does not exist and the
+   * routes say so: a queue nobody can open is a queue that pretends reports are being reviewed.
+   */
+  REPORTS_OWNER_USER_ID?: string;
+  /**
    * The Firebase service-account JSON for push, as a Worker secret. Unset means push is not
    * configured, and the routes say so rather than pretending a notification was sent.
    */
