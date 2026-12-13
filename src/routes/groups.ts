@@ -9,6 +9,7 @@ import { newCode, newId } from "../lib/ids";
 import { notify } from "../lib/notify";
 import { enforceRateLimit } from "../lib/ratelimit";
 import { areFriends, conversationMemberIds } from "../lib/social";
+import { decide, nextOccurrence } from "../domain/groupReminders";
 
 const groupRoutes = new Hono<App>();
 
@@ -816,6 +817,95 @@ groupRoutes.delete("/groups/:id", requireAuth, async (c) => {
   await c.env.DB.prepare(`DELETE FROM groups WHERE id = ?`).bind(groupId).run();
   return c.body(null, 204);
 });
+
+/**
+ * Deliver the group reminders that are due.
+ *
+ * Runs on the ten-minute cron. One query finds what is due, one query fetches every affected group's
+ * members, one batched statement writes a notifications row per member, and the reminder is moved
+ * forward in the same pass. The type is `group_reminders`, which is the app's own key, so no
+ * translation table is needed on either side.
+ *
+ * A reminder that was due more than an hour ago is marked, not delivered: yesterday's "iftar in ten
+ * minutes" arriving today is worse than not arriving at all.
+ */
+export async function fireDueGroupReminders(env: Env, now = new Date()): Promise<{ fired: number; stale: number; skipped: number }> {
+  const due = await env.DB.prepare(
+    `SELECT id, group_id, text, scheduled_at, repeat_rule, last_fired_at
+       FROM group_reminders WHERE scheduled_at <= ? ORDER BY scheduled_at ASC LIMIT 200`,
+  )
+    .bind(now.toISOString())
+    .all<any>();
+  let fired = 0;
+  let stale = 0;
+  let skipped = 0;
+  const toFire: any[] = [];
+  const toMark: string[] = [];
+  for (const reminder of due.results ?? []) {
+    const decision = decide(reminder, now);
+    if (decision === "fire") toFire.push(reminder);
+    else if (decision === "stale") toMark.push(reminder.id);
+    else skipped += 1;
+  }
+  if (toMark.length > 0) {
+    await env.DB.batch(
+      toMark.map((id) =>
+        env.DB.prepare(`UPDATE group_reminders SET last_fired_at = ? WHERE id = ?`).bind(now.toISOString(), id),
+      ),
+    );
+    stale = toMark.length;
+  }
+  if (toFire.length === 0) return { fired: 0, stale, skipped };
+
+  // Every member of every affected group, in one query.
+  const groupIds = [...new Set(toFire.map((r) => r.group_id))];
+  const placeholders = groupIds.map(() => "?").join(",");
+  const members = await env.DB.prepare(
+    `SELECT gm.group_id, gm.user_id, g.name AS group_name FROM group_members gm
+       JOIN groups g ON g.id = gm.group_id
+      WHERE gm.group_id IN (${placeholders})`,
+  )
+    .bind(...groupIds)
+    .all<any>();
+  const byGroup = new Map<string, any[]>();
+  for (const row of members.results ?? []) {
+    const list = byGroup.get(row.group_id) ?? [];
+    list.push(row);
+    byGroup.set(row.group_id, list);
+  }
+
+  const nowIsoValue = now.toISOString();
+  const statements = [];
+  const announced: { userIds: string[]; data: unknown }[] = [];
+  for (const reminder of toFire) {
+    const people = byGroup.get(reminder.group_id) ?? [];
+    const groupName = people[0]?.group_name ?? "";
+    for (const person of people) {
+      statements.push(
+        env.DB.prepare(
+          `INSERT INTO notifications (id, user_id, type, title_ar, body_ar, data, created_at) VALUES (?, ?, 'group_reminders', ?, ?, ?, ?)`,
+        ).bind(
+          newId(),
+          person.user_id,
+          groupName,
+          reminder.text,
+          JSON.stringify({ group_id: reminder.group_id, reminder_id: reminder.id, scheduled_at: reminder.scheduled_at }),
+          nowIsoValue,
+        ),
+      );
+    }
+    const next = nextOccurrence(reminder, now);
+    statements.push(
+      next
+        ? env.DB.prepare(`UPDATE group_reminders SET scheduled_at = ?, last_fired_at = ? WHERE id = ?`).bind(next, nowIsoValue, reminder.id)
+        : env.DB.prepare(`UPDATE group_reminders SET last_fired_at = ? WHERE id = ?`).bind(nowIsoValue, reminder.id),
+    );
+    announced.push({ userIds: people.map((p) => p.user_id), data: { group_id: reminder.group_id, reminder_id: reminder.id, text: reminder.text } });
+    fired += 1;
+  }
+  if (statements.length > 0) await env.DB.batch(statements);
+  return { fired, stale, skipped };
+}
 
 groupRoutes.post("/groups/:id/reminders", requireAuth, async (c) => {
   const groupId = c.req.param("id");

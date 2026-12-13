@@ -11,7 +11,7 @@ import chatRoutes from "./routes/chat";
 import mediaRoutes from "./routes/media";
 import giftRoutes from "./routes/gifts";
 import pointRoutes from "./routes/points";
-import groupRoutes from "./routes/groups";
+import groupRoutes, { fireDueGroupReminders } from "./routes/groups";
 import worshipRoutes from "./routes/worship";
 import notificationRoutes from "./routes/notifications";
 import assistantRoutes from "./routes/assistant";
@@ -182,5 +182,9 @@ export default {
     console.log(JSON.stringify({ event: "messages_purged", purged: messagesPurged }));
     const pinsPurged = await purgeExpiredPins(env);
     console.log(JSON.stringify({ event: "pins_purged", purged: pinsPurged }));
+    // Group reminders, on the ten-minute tick rather than once a day: a reminder that arrives hours
+    // late is not a reminder.
+    const reminders = await fireDueGroupReminders(env);
+    console.log(JSON.stringify({ event: "group_reminders", ...reminders }));
   },
 };

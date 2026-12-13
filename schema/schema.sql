@@ -213,8 +213,11 @@ CREATE TABLE IF NOT EXISTS group_reminders (
   text         TEXT NOT NULL,
   scheduled_at TEXT NOT NULL,
   repeat_rule  TEXT NOT NULL DEFAULT 'none',
-  created_at   TEXT NOT NULL
+  created_at   TEXT NOT NULL,
+  -- Set when the reminder is delivered or marked stale. See migrations/0025_group_reminder_delivery.sql.
+  last_fired_at TEXT
 );
+CREATE INDEX IF NOT EXISTS ix_group_reminders_due ON group_reminders(scheduled_at);
 
 CREATE TABLE IF NOT EXISTS challenges (
   id            TEXT PRIMARY KEY,
