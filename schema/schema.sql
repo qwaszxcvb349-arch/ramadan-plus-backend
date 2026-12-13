@@ -933,3 +933,21 @@ CREATE TABLE IF NOT EXISTS grounding_surah (
   source_url  TEXT NOT NULL,
   notice      TEXT NOT NULL
 );
+
+-- Fiqh passages (migration 0032). See schema/migrations/0032_fiqh.sql for why every row carries
+-- the book, the author and the school: the licence requires attribution wherever the text appears.
+CREATE TABLE IF NOT EXISTS grounding_fiqh (
+  id          TEXT PRIMARY KEY,
+  book        TEXT NOT NULL,
+  author      TEXT NOT NULL,
+  died        INTEGER,
+  school      TEXT NOT NULL,
+  section     TEXT NOT NULL,
+  seq         INTEGER NOT NULL,
+  text        TEXT NOT NULL,
+  search_text TEXT NOT NULL,
+  source      TEXT NOT NULL,
+  source_url  TEXT NOT NULL,
+  notice      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_fiqh_seq ON grounding_fiqh(seq);

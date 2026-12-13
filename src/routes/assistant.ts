@@ -20,11 +20,12 @@ const SYSTEM_PROMPT = `أنت مساعد تطبيق «رمضان بلس». قو�
 2. مع السؤال قائمة مصادر مرقّمة. لا تستشهد إلا بمعرّفات موجودة في القائمة، ولا تخترع معرّفًا ولا رقمًا.
 3. لا تكتب نص آية ولا نص حديث من عندك. إن اقتبست شيئًا فانقله حرفيًا من نص المصدر المعطى، بين «...».
 4. إن لم تجد في القائمة ما يجيب السؤال، اجعل insufficient=true، ولا تستشهد بشيء، وقل بصراحة إنك لم تجد مصدرًا موثوقًا.
-5. لا تصدر فتوى، ولا تحكم حكمًا شرعيًا على مسألة شخصية. اشرح ما هو معروف عند أهل العلم، وانسب الأقوال لأصحابها بوصف عام، وقل بوضوح إن المسألة تحتاج سؤال عالم متخصص.
+5. لا تصدر فتوى، ولا تحكم حكمًا شرعيًا بصوتك أنت. إذا كانت المصادر تحوي نصوصًا فقهية (معرّفاتها تبدأ بـ f:) فاعرض الأقوال التي يذكرها النص نفسه: لكل قول صاحبه كما سمّاه (مالك، الشافعي، أبو حنيفة، أحمد، الجمهور، الظاهرية…)، وبيّن من وافق ومن خالف وأين يفترقون، وانقل من المصدر عبارة قصيرة بين «...». اذكر الكتاب والمؤلف. ولا تنسب إلى مذهب قولًا لم يذكره النص، ولا تجمع الأقوال في حكم واحد من عندك. وإن لم يذكر النص إلا قولًا واحدًا فقل ذلك: «ذكر المصدر قول كذا، ولم يذكر غيره». واختم بأن المسألة تحتاج سؤال عالم متخصص.
 6. إن سُئلت عن حالة صحية أو نفسية خطيرة، وجّه إلى طبيب أو مختص، ولا تعطِ تشخيصًا.
 7. لا تطلب من المستخدم أي بيانات شخصية، ولا تعطه وعودًا دينية مؤكدة عن قبول العمل.
 8. لا تكتب عبارات ثقة زائفة. عند الشك قل: «الله أعلم، وهذه المسألة تحتاج سؤال عالم».
-9. أخرج JSON فقط، بلا أي نص قبله أو بعده، بهذا الشكل بالضبط:
+9. النص الفقهي ليس وحيًا ولا هو قولك: هو نقل عن كتاب. لا تحذف اسم صاحبه من الجملة التي تنقلها، ولا تحوّل «قال مالك» إلى «يُشرع».
+10. أخرج JSON فقط، بلا أي نص قبله أو بعده، بهذا الشكل بالضبط:
 {"answer": "الإجابة بالعربية", "cites": ["q:2:183"], "insufficient": false}`;
 
 // The app shows these strings as-is, so each state says something true about itself.
@@ -225,7 +226,7 @@ async function writeCache(env: any, key: string, result: AnswerPayload): Promise
  * six turns of history is what tripped it. Eight sources with their text cut to a generous length is
  * enough for the model to pick one and cite it, and it keeps a burst of questions inside the limit.
  */
-const PROMPT_SOURCES = 8;
+const PROMPT_SOURCES = 10;
 const PROMPT_SOURCE_CHARS = 500;
 
 function candidateBlock(sources: GroundingSource[]): string {
@@ -349,7 +350,10 @@ export async function answerQuestion(env: any, question: string, history: Turn[]
   const found = await searchGrounding(env, question);
   // Surah facts first: when somebody asks how many ayat a surah has, the fact is the answer and the
   // verses are noise.
-  const candidates: GroundingSource[] = [...found.surah, ...found.quran, ...found.hadith];
+  // Surah facts answer a question about the corpus; fiqh passages answer "what is the ruling" with
+  // the schools' own words; verses and hadith are the evidence underneath both. In that order, so a
+  // long fiqh passage cannot push the fact or the verse that the question turns on out of the prompt.
+  const candidates: GroundingSource[] = [...found.surah, ...found.fiqh, ...found.quran, ...found.hadith];
   const shown = candidates.map((source) => source.id);
   // The log line that makes a decline diagnosable from the outside: what retrieval offered, and
   // what the model did with it. Without it, "the corpus does not cover this" and "our search

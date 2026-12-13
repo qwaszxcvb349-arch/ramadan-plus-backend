@@ -4,6 +4,7 @@ import { errors } from "../lib/http";
 import { enforceRateLimit } from "../lib/ratelimit";
 import {
   type Credit,
+  FIQH_NOTICE,
   HADITH_NOTICE,
   QURAN_NOTICE,
   getGroundingSource,
@@ -44,8 +45,8 @@ references.get("/references/search", async (c) => {
   if (q.length > MAX_QUERY) throw errors.validation({ q: `Keep the question under ${MAX_QUERY} characters.` });
 
   const kind = c.req.query("kind") ?? "all";
-  if (!["all", "quran", "hadith", "surah"].includes(kind))
-    throw errors.validation({ kind: "kind must be all, quran, hadith or surah." });
+  if (!["all", "quran", "hadith", "surah", "fiqh"].includes(kind))
+    throw errors.validation({ kind: "kind must be all, quran, hadith, surah or fiqh." });
 
   const result = await searchGrounding(c.env, q);
   // `kind` selects one list; the others come back empty. Surah facts are a third list because they
@@ -53,20 +54,28 @@ references.get("/references/search", async (c) => {
   const wantQuran = kind === "all" || kind === "quran";
   const wantHadith = kind === "all" || kind === "hadith";
   const wantSurah = kind === "all" || kind === "surah";
+  const wantFiqh = kind === "all" || kind === "fiqh";
   const quran = wantQuran ? result.quran : [];
   const hadith = wantHadith ? result.hadith : [];
   const surah = wantSurah ? result.surah : [];
+  const fiqh = wantFiqh ? result.fiqh : [];
 
   return c.json({
     query: q,
     tokens: result.tokens,
-    counts: { quran: quran.length, hadith: hadith.length, surah: surah.length },
+    counts: { quran: quran.length, hadith: hadith.length, surah: surah.length, fiqh: fiqh.length },
     quran,
     hadith,
     surah,
+    fiqh,
     // The licence text for each kind, so a client can render the credit without reading every row.
-    notices: { quran: QURAN_NOTICE, hadith: HADITH_NOTICE, surah: surah[0]?.notice ?? QURAN_NOTICE },
-    credits: distinctCredits([...quran, ...hadith, ...surah]),
+    notices: {
+      quran: QURAN_NOTICE,
+      hadith: HADITH_NOTICE,
+      surah: surah[0]?.notice ?? QURAN_NOTICE,
+      fiqh: fiqh[0]?.notice ?? FIQH_NOTICE,
+    },
+    credits: distinctCredits([...quran, ...hadith, ...surah, ...fiqh]),
   });
 });
 
