@@ -5,32 +5,32 @@ import type { Env } from "../env";
 import { ApiError, errors, nowIso, parseJson } from "../lib/http";
 import { randomToken } from "../lib/ids";
 import { sha256Hex } from "../lib/crypto";
-import { auth, createUser, issueTokens, requireAuth, serializeMe, upsertDevice } from "../lib/auth";
+import { createUser, issueTokens, serializeMe, upsertDevice } from "../lib/auth";
 import { enforceRateLimit } from "../lib/ratelimit";
-import { codeMessage, sendSms, smsConfigured } from "../lib/sms";
+import { whatsappNumber } from "../lib/whatsapp";
 
 /**
- * Signing in with a phone number.
+ * Signing in with a phone number, over WhatsApp, without a payment method anywhere.
  *
- * The shape is the one every app has: a code goes to the number, the code comes back, and a session
- * opens. A number that already has an account signs that account in - sign-up and sign-in are the
- * same flow, which is why there is no "this number is taken" answer to leak.
+ * The server never pushes a code. `POST /auth/phone/start` stores a pending verification and hands
+ * back a link that opens WhatsApp to the business number with a word already typed; the person sends
+ * it, which opens the 24-hour service window, and the webhook replies with the code inside that
+ * window. That is the only shape of this that is free: an authentication template would be charged
+ * per message and needs a card on the account.
  *
- * What is deliberately careful:
- *  - the code is stored as a hash, never in the clear, and never in a log;
- *  - wrong guesses are counted per code and the code dies after five;
- *  - a code expires after ten minutes, and a resend is a new code on the same row, with a cooldown
- *    and a cap, so a number cannot be flooded;
- *  - delivery is confirmed before anybody is told "sent". When no sender is configured the answer
- *    is `503 sms_not_configured` and no code is stored, because a code nobody receives is worse
- *    than a clear refusal.
+ * The consequence, and it is deliberate: until the person messages the business number there is no
+ * code, so there is nothing to verify and the route says `code_not_delivered` rather than pretending
+ * something was sent.
  */
 const phoneRoutes = new Hono<App>();
 
 export const CODE_TTL_SECONDS = 600;
+export const PENDING_TTL_SECONDS = 900;
 export const RESEND_COOLDOWN_SECONDS = 60;
 export const MAX_ATTEMPTS = 5;
 export const MAX_SENDS = 5;
+/** The word the person sends, plus the token that ties their message to the row. */
+export const PREFILLED_WORD = "verify";
 
 const phoneSchema = z
   .string()
@@ -41,117 +41,98 @@ function clientIp(c: any): string {
   return c.req.header("cf-connecting-ip") ?? c.req.header("x-forwarded-for") ?? "unknown";
 }
 
-/** Six digits, from the platform's own random source, never a counter and never a timestamp. */
-function newCode(): string {
+/** Six digits from the platform's random source: never a counter, never a timestamp. */
+export function newCode(): string {
   const bytes = new Uint32Array(1);
   crypto.getRandomValues(bytes);
   return String(bytes[0]! % 1000000).padStart(6, "0");
 }
 
-/**
- * The hash binds the code to the number it was sent to: a code for one number cannot be replayed
- * against another, even if the hash leaked, because the number is part of the input.
- */
-async function hashCode(env: any, phone: string, code: string): Promise<string> {
+/** The hash binds the code to the number: a code for one number cannot be replayed at another. */
+export async function hashCode(env: Env, phone: string, code: string): Promise<string> {
   const pepper = String((env as any).PHONE_CODE_PEPPER ?? "");
   return sha256Hex(`${phone}:${code}:${pepper}`);
 }
 
-interface VerificationRow {
+export async function hashToken(env: Env, token: string): Promise<string> {
+  const pepper = String((env as any).PHONE_CODE_PEPPER ?? "");
+  return sha256Hex(`token:${token}:${pepper}`);
+}
+
+export interface VerificationRow {
   id: string;
   phone: string;
   purpose: string;
   user_id: string | null;
-  code_hash: string;
+  state: string;
+  verify_token_hash: string;
+  code_hash: string | null;
   attempts: number;
   sends: number;
   created_at: string;
   expires_at: string;
-  last_sent_at: string;
+  last_sent_at: string | null;
   consumed_at: string | null;
-  delivery_state: string;
+  wa_sender: string | null;
+  delivery_error: string | null;
 }
 
-function refuseIfNoSender(c: any): void {
-  if (smsConfigured(c.env)) return;
-  throw new ApiError(
-    "sms_not_configured",
-    503,
-    "The server has no way to send a code to a phone yet, so no code was sent. Nothing was charged and nothing is waiting.",
-  );
+/** The link that opens WhatsApp with the word already typed. Nothing is sent by opening it. */
+export function waLink(number: string, token: string): string {
+  const text = encodeURIComponent(`${PREFILLED_WORD} ${token}`);
+  return `https://wa.me/${number}?text=${text}`;
 }
 
-/** Send a code and record it. The row is written only after the sender confirms delivery. */
-async function sendCode(
-  c: any,
-  phone: string,
-  purpose: "signup" | "change",
-  userId: string | null,
-  existing?: VerificationRow,
-): Promise<{ expires_at: string; resend_after_seconds: number }> {
-  const code = newCode();
+/** A fresh pending verification, and the link that will make it real. */
+async function createPending(c: any, phone: string, purpose: "signup" | "change", userId: string | null) {
+  const token = randomToken(24);
   const now = new Date();
-  const expiresAt = new Date(now.getTime() + CODE_TTL_SECONDS * 1000).toISOString();
-  const sent = await sendSms(c.env, {
-    to: phone,
-    text: codeMessage(code, Math.round(CODE_TTL_SECONDS / 60)),
-    code,
-    purpose,
-    expires_at: expiresAt,
-  });
-  if (!sent.ok) {
-    if (sent.failure === "not_configured") refuseIfNoSender(c);
-    throw new ApiError(
-      "sms_delivery_failed",
-      502,
-      "The code could not be sent to that number. Nothing was charged. Try again in a moment.",
-      { failure: sent.failure, status: sent.status ?? null },
-    );
-  }
-  const hash = await hashCode(c.env, phone, code);
-  if (existing) {
-    await c.env.DB.prepare(
-      `UPDATE phone_verifications
-          SET code_hash = ?, expires_at = ?, last_sent_at = ?, sends = sends + 1, attempts = 0,
-              delivery_state = 'sent', delivery_error = NULL
-        WHERE id = ?`,
-    )
-      .bind(hash, expiresAt, now.toISOString(), existing.id)
-      .run();
-  } else {
-    await c.env.DB.prepare(
-      `INSERT INTO phone_verifications (id, phone, purpose, user_id, code_hash, created_at, expires_at, last_sent_at, sends, delivery_state)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'sent')`,
-    )
-      .bind(`pv-${randomToken(8)}`, phone, purpose, userId, hash, now.toISOString(), expiresAt, now.toISOString())
-      .run();
-  }
-  return { expires_at: expiresAt, resend_after_seconds: RESEND_COOLDOWN_SECONDS };
-}
-
-async function latestCode(env: Env, phone: string, purpose: string): Promise<VerificationRow | null> {
-  return env.DB.prepare(
-    `SELECT * FROM phone_verifications
-      WHERE phone = ? AND purpose = ? AND consumed_at IS NULL
-      ORDER BY created_at DESC LIMIT 1`,
+  const expiresAt = new Date(now.getTime() + PENDING_TTL_SECONDS * 1000).toISOString();
+  await c.env.DB.prepare(
+    `INSERT INTO phone_verifications (id, phone, purpose, user_id, state, verify_token_hash, created_at, expires_at)
+     VALUES (?, ?, ?, ?, 'awaiting', ?, ?, ?)`,
   )
-    .bind(phone, purpose)
-    .first<VerificationRow>();
+    .bind(`pv-${randomToken(8)}`, phone, purpose, userId, await hashToken(c.env, token), now.toISOString(), expiresAt)
+    .run();
+  return { token, expires_at: expiresAt };
 }
 
-/** Step one: send a code to a number. Sign-up and sign-in are the same call. */
+/**
+ * Step one: say how to prove the number. Nothing is sent, and nothing is charged.
+ *
+ * `whatsapp_not_configured` is a 503 with the truth in it: the deployment has no business number yet,
+ * so no link can be offered. No row is written in that case, because a pending verification nobody
+ * can complete is a dead end dressed up as progress.
+ */
 phoneRoutes.post("/phone/start", async (c) => {
   await enforceRateLimit(c.env, "phone-start-ip", clientIp(c), 10, 60);
   const body = await parseJson(c, z.object({ phone: phoneSchema }));
-  // Per number as well as per address: one IP asking for codes for a hundred numbers is the shape
-  // of an SMS-pumping attack, and one number asked for ten times is a person being flooded.
-  await enforceRateLimit(c.env, "phone-start-number", body.phone, 3, 3600);
-  refuseIfNoSender(c);
-  const sent = await sendCode(c, body.phone, "signup", null);
-  return c.json({ status: "code_sent", phone: body.phone, ...sent }, 202);
+  await enforceRateLimit(c.env, "phone-start-number", body.phone, 5, 3600);
+  const number = whatsappNumber(c.env);
+  if (!number) {
+    throw new ApiError(
+      "whatsapp_not_configured",
+      503,
+      "The server has no WhatsApp number to verify with yet, so there is no code to send and nothing is waiting.",
+    );
+  }
+  const pending = await createPending(c, body.phone, "signup", null);
+  return c.json(
+    {
+      status: "awaiting_whatsapp",
+      phone: body.phone,
+      whatsapp_number: `+${number}`,
+      wa_link: waLink(number, pending.token),
+      prefilled_text: `${PREFILLED_WORD} ${pending.token}`,
+      verify_token: pending.token,
+      expires_at: pending.expires_at,
+      instructions_ar: "افتح واتساب من الزرار، وابعت الرسالة اللي مكتوبة زي ما هي. هيجيلك الرمز على نفس المحادثة.",
+    },
+    202,
+  );
 });
 
-/** Step two: the code comes back, and a session opens. */
+/** Step two: the code the bot sent comes back, and a session opens. */
 phoneRoutes.post("/phone/verify", async (c) => {
   await enforceRateLimit(c.env, "phone-verify-ip", clientIp(c), 30, 60);
   const body = await parseJson(
@@ -164,21 +145,47 @@ phoneRoutes.post("/phone/verify", async (c) => {
       platform: z.string().max(40).optional(),
     }),
   );
-  const row = await latestCode(c.env, body.phone, "signup");
-  if (!row) throw new ApiError("code_not_found", 404, "There is no code waiting for that number. Ask for one.");
+  const row = await c.env.DB.prepare(
+    `SELECT * FROM phone_verifications
+      WHERE phone = ? AND purpose = 'signup' AND consumed_at IS NULL
+      ORDER BY created_at DESC LIMIT 1`,
+  )
+    .bind(body.phone)
+    .first<VerificationRow>();
+  if (!row) throw new ApiError("code_not_found", 404, "There is no verification waiting for that number. Start again.");
+  // The distinction that matters: a link that was never opened is not a code that was lost.
+  if (row.state === "awaiting") {
+    throw new ApiError(
+      "code_not_delivered",
+      409,
+      "No code has been sent yet: send the WhatsApp message from the link first, and the code comes back in that conversation.",
+    );
+  }
   if (row.expires_at <= nowIso()) throw new ApiError("code_expired", 410, "That code has expired. Ask for a new one.");
   if (row.attempts >= MAX_ATTEMPTS) {
     throw new ApiError("code_attempts_exhausted", 429, "Too many wrong attempts. Ask for a new code.");
   }
+  // The number that proved itself is the number that messaged us. If somebody typed a friend's
+  // number and messaged from their own, this is where it stops.
+  if (row.wa_sender && row.wa_sender !== body.phone) {
+    throw new ApiError(
+      "number_mismatch",
+      409,
+      "The WhatsApp message came from a different number than the one being verified. Start again with your own number.",
+    );
+  }
   const attempted = await hashCode(c.env, body.phone, body.code);
-  if (attempted !== row.code_hash) {
+  if (!row.code_hash || attempted !== row.code_hash) {
     await c.env.DB.prepare(`UPDATE phone_verifications SET attempts = attempts + 1 WHERE id = ?`).bind(row.id).run();
-    const left = MAX_ATTEMPTS - (row.attempts + 1);
-    throw new ApiError("code_rejected", 401, "That code is not right.", { attempts_left: Math.max(0, left) });
+    throw new ApiError("code_rejected", 401, "That code is not right.", {
+      attempts_left: Math.max(0, MAX_ATTEMPTS - (row.attempts + 1)),
+    });
   }
 
   const now = nowIso();
-  await c.env.DB.prepare(`UPDATE phone_verifications SET consumed_at = ? WHERE id = ?`).bind(now, row.id).run();
+  await c.env.DB.prepare(`UPDATE phone_verifications SET state = 'consumed', consumed_at = ? WHERE id = ?`)
+    .bind(now, row.id)
+    .run();
 
   const known = await c.env.DB.prepare(`SELECT user_id FROM phone_numbers WHERE phone = ?`)
     .bind(body.phone)
@@ -199,26 +206,48 @@ phoneRoutes.post("/phone/verify", async (c) => {
   return c.json({ user: await serializeMe(c, c.env, fresh), tokens, created, phone: body.phone }, created ? 201 : 200);
 });
 
-/** Another code for a number that already asked, with a cooldown and a cap. */
+/**
+ * Another link, with a cooldown. The old pending row is closed rather than left lying around: two
+ * live tokens for one number is two chances for a stale one to be used.
+ */
 phoneRoutes.post("/phone/resend", async (c) => {
   await enforceRateLimit(c.env, "phone-resend-ip", clientIp(c), 10, 60);
   const body = await parseJson(c, z.object({ phone: phoneSchema }));
   await enforceRateLimit(c.env, "phone-resend-number", body.phone, 5, 3600);
-  refuseIfNoSender(c);
-  const row = await latestCode(c.env, body.phone, "signup");
-  if (!row) throw new ApiError("code_not_found", 404, "There is no code waiting for that number. Start again.");
-  const waited = (Date.now() - new Date(row.last_sent_at).getTime()) / 1000;
+  const number = whatsappNumber(c.env);
+  if (!number) {
+    throw new ApiError("whatsapp_not_configured", 503, "The server has no WhatsApp number to verify with yet.");
+  }
+  const row = await c.env.DB.prepare(
+    `SELECT * FROM phone_verifications WHERE phone = ? AND purpose = 'signup' AND consumed_at IS NULL
+      ORDER BY created_at DESC LIMIT 1`,
+  )
+    .bind(body.phone)
+    .first<VerificationRow>();
+  if (!row) throw new ApiError("code_not_found", 404, "There is no verification waiting for that number. Start again.");
+  const since = row.last_sent_at ?? row.created_at;
+  const waited = (Date.now() - new Date(since).getTime()) / 1000;
   if (waited < RESEND_COOLDOWN_SECONDS) {
     const retry = Math.ceil(RESEND_COOLDOWN_SECONDS - waited);
-    throw new ApiError("resend_too_soon", 429, `Wait ${retry} seconds before asking for another code.`, {
-      retry_after_seconds: retry,
-    });
+    throw new ApiError("resend_too_soon", 429, `Wait ${retry} seconds before asking again.`, { retry_after_seconds: retry });
   }
   if (row.sends >= MAX_SENDS) {
     throw new ApiError("resend_limit_reached", 429, "That number has had its codes for now. Try again later.");
   }
-  const sent = await sendCode(c, body.phone, "signup", null, row);
-  return c.json({ status: "code_sent", phone: body.phone, ...sent }, 202);
+  await c.env.DB.prepare(`UPDATE phone_verifications SET state = 'expired' WHERE id = ?`).bind(row.id).run();
+  const pending = await createPending(c, body.phone, "signup", null);
+  return c.json(
+    {
+      status: "awaiting_whatsapp",
+      phone: body.phone,
+      whatsapp_number: `+${number}`,
+      wa_link: waLink(number, pending.token),
+      prefilled_text: `${PREFILLED_WORD} ${pending.token}`,
+      verify_token: pending.token,
+      expires_at: pending.expires_at,
+    },
+    202,
+  );
 });
 
 export default phoneRoutes;

@@ -250,6 +250,66 @@ User = {
 }
 ```
 
+### Signing in with a phone number, over WhatsApp
+
+There is no SMS. No free SMS gateway exists that does not want a card on the account, and this
+project does not put a card on anything. The code goes out on WhatsApp instead, and the flow is
+shaped so that it costs nothing: **the server never initiates a message.** A business may send a
+free-form message only inside a 24-hour window that the person opens by messaging first; outside it,
+only an approved template can be sent, and authentication templates are charged per message. So the
+app gives the person a link, the person sends the word, and the reply happens inside the window they
+opened (the first 1,000 service messages per business number per month are free, and a business with
+no payment method still gets that allowance).
+
+- `POST /auth/phone/start` `{ "phone": "+201041688525" }` → `202`
+  ```json
+  {
+    "status": "awaiting_whatsapp",
+    "phone": "+201041688525",
+    "whatsapp_number": "+15550001111",
+    "wa_link": "https://wa.me/15550001111?text=verify%20K3J...",
+    "prefilled_text": "verify K3J...",
+    "verify_token": "K3J...",
+    "expires_at": "2026-12-13T19:10:00.000Z",
+    "instructions_ar": "افتح واتساب من الزرار، وابعت الرسالة اللي مكتوبة زي ما هي. هيجيلك الرمز على نفس المحادثة."
+  }
+  ```
+  **Nothing is sent by this call.** The app opens `wa_link` (or copies `prefilled_text` into a chat
+  with `whatsapp_number`); the person sends it. The token lives 15 minutes and is stored only as a
+  hash. `503 whatsapp_not_configured` means the deployment has no business number yet - no link, no
+  pending row, nothing waiting.
+- The WhatsApp Cloud API webhook receives that message and replies with the code. `GET
+  /whatsapp/webhook` is Meta's subscription handshake (echoes `hub.challenge` only for the configured
+  `hub.verify_token`); `POST /whatsapp/webhook` is the inbound message, and it refuses any call whose
+  `X-Hub-Signature-256` does not match the app secret (`401 invalid_signature`). It answers `200` to
+  Meta even when nothing matched, because a non-2xx makes Meta retry for hours.
+- `POST /auth/phone/verify` `{ "phone", "code", "device_id", "device_name"?, "platform"? }` → `201 { user, tokens, created: true, phone }` for a number with no account, `200` with `created: false` for one that has one. Sign-up and sign-in are the same flow.
+- `POST /auth/phone/resend` `{ "phone" }` → `202` with a fresh link and token. Cooldown 60 seconds
+  (`429 resend_too_soon` with `retry_after_seconds`), and the previous pending link is closed rather
+  than left open.
+
+Refusals, each meaning something different and none of them pretending:
+
+| status | code | meaning |
+| --- | --- | --- |
+| `503` | `whatsapp_not_configured` | no business number on this deployment; nothing was stored |
+| `409` | `code_not_delivered` | the link was never used, so no code exists yet - the person has to send the message |
+| `409` | `number_mismatch` | the WhatsApp message came from a different number than the one being claimed |
+| `404` | `code_not_found` | no pending verification for that number |
+| `410` | `code_expired` | the code is older than 10 minutes |
+| `401` | `code_rejected` | wrong code, with `attempts_left` |
+| `429` | `code_attempts_exhausted` | five wrong guesses; the code is dead |
+| `429` | `resend_too_soon` / `resend_limit_reached` | the cooldown, and five sends an hour |
+
+What the server keeps, and what it never keeps: the code as a SHA-256 hash bound to the number, the
+token as a hash, an attempt counter per code, and one row per verification. A number belongs to one
+account at a time (`phone_numbers.phone` is the primary key). The code is never logged and never
+returned by any route; only the WhatsApp reply carries it.
+
+An account created this way is `account_type: "anonymous"` with a verified row in `phone_numbers`,
+because the users table's type check does not have a `phone` value yet; the app should treat "has a
+verified phone" as a real account. That is a small migration to revisit before launch.
+
 ---
 
 ## 3. Profile, username, settings

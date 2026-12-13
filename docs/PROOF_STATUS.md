@@ -68,5 +68,8 @@ A test suite passing is not a substitute for a live call, and this file never pr
 | AI assistant: the twelve-question coverage | live | after the ingest: 8 grounded, 4 declined of all 12; declines left are عدد أيام رمضان, فضل صيام رمضان, الفجر في القاهرة, صيام المريض (the last one `unverified`, not `insufficient`) |
 | AI assistant: «ما حكم من جامع أهله في نهار رمضان؟» after the ingest | live | grounded, cites `f:00649` and `f:00652`, confidence limited, answer opens «ذكر المصدر أن الجمهور على أن الواجب… القضاء والكفارة» |
 | self-heal intake | sandbox | test suite only |
+| phone sign-in: start, webhook, verify, resend | sandbox | 9 tests with a stubbed Cloud API: the link, the signed webhook minting a code, verification opening a session, the same number signing in twice as one account, a mismatched sender refused, five wrong guesses, an expired code, the resend cooldown |
+| phone sign-in: a real code reaching a real phone | **not proven** | needs a Meta business number and an app; the Cloud API calls in the tests are stubbed |
+| phone sign-in: the webhook's signature check | sandbox | an unsigned webhook is refused with 401 and mints nothing |
 
 Anything not in this table has not been claimed anywhere.

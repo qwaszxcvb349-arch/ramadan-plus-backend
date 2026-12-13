@@ -28,8 +28,13 @@ export default defineWorkersConfig({
             // A phone-code sender for the tests. The real deployment has none until a transport is
             // chosen, which is why the routes answer `sms_not_configured` there and refuse rather
             // than pretending a code went out.
-            SMS_WEBHOOK_URL: "https://sms.test/send",
-            SMS_WEBHOOK_TOKEN: "test-sms-token",
+            // The WhatsApp Cloud API, stubbed in the tests. In production these are a Meta app's own
+            // values; without them the routes refuse rather than pretending a code went out.
+            WHATSAPP_NUMBER: "+15550001111",
+            WHATSAPP_PHONE_NUMBER_ID: "1234567890",
+            WHATSAPP_ACCESS_TOKEN: "test-wa-token",
+            WHATSAPP_APP_SECRET: "test-wa-secret",
+            WHATSAPP_VERIFY_TOKEN: "test-wa-verify",
           },
         },
       },

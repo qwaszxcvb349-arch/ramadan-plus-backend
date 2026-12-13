@@ -967,18 +967,21 @@ CREATE TABLE IF NOT EXISTS phone_numbers (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_phone_numbers_user ON phone_numbers(user_id);
 CREATE TABLE IF NOT EXISTS phone_verifications (
-  id             TEXT PRIMARY KEY,
-  phone          TEXT NOT NULL,
-  purpose        TEXT NOT NULL CHECK (purpose IN ('signup', 'change')),
-  user_id        TEXT REFERENCES users(id) ON DELETE CASCADE,
-  code_hash      TEXT NOT NULL,
-  attempts       INTEGER NOT NULL DEFAULT 0,
-  sends          INTEGER NOT NULL DEFAULT 0,
-  created_at     TEXT NOT NULL,
-  expires_at     TEXT NOT NULL,
-  last_sent_at   TEXT NOT NULL,
-  consumed_at    TEXT,
-  delivery_state TEXT NOT NULL CHECK (delivery_state IN ('sent', 'failed')),
-  delivery_error TEXT
+  id                TEXT PRIMARY KEY,
+  phone             TEXT NOT NULL,
+  purpose           TEXT NOT NULL CHECK (purpose IN ('signup', 'change')),
+  user_id           TEXT REFERENCES users(id) ON DELETE CASCADE,
+  state             TEXT NOT NULL CHECK (state IN ('awaiting', 'sent', 'consumed', 'expired')),
+  verify_token_hash TEXT NOT NULL,
+  code_hash         TEXT,
+  attempts          INTEGER NOT NULL DEFAULT 0,
+  sends             INTEGER NOT NULL DEFAULT 0,
+  created_at        TEXT NOT NULL,
+  expires_at        TEXT NOT NULL,
+  last_sent_at      TEXT,
+  consumed_at       TEXT,
+  wa_sender         TEXT,
+  delivery_error    TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_phone_verifications_lookup ON phone_verifications(phone, purpose, created_at DESC);
+CREATE INDEX IF NOT EXISTS ix_phone_verifications_state ON phone_verifications(state, created_at DESC);
