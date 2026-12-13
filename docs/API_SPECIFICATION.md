@@ -1072,6 +1072,13 @@ Three rules the client must follow, and the reasons they exist:
 - No push is sent when the call ends, is declined or is missed: the TTL and the state fetch cover
   those, and a "call ended" notification would be noise.
 
+**When a phone does not ring, the reason is readable.** `GET /v1/push/tokens` returns each of the
+caller's own devices with `last_sent_at`, `failure_count`, `last_failure` and `disabled_at`.
+`last_failure` is one of `not_configured` (the server has no FCM credential), `unregistered` (FCM
+says the token is dead), `credential_rejected`, `network`, `fcm_unavailable`, or a bare HTTP status.
+A send that succeeds clears it. That field is what to read first when somebody reports a call that
+did not ring, before assuming the client is at fault.
+
 ### 6f.d Refusals, so the screens can say the right sentence
 
 | status | code | message |

@@ -71,7 +71,10 @@ pushRoutes.delete("/push/tokens/:token", requireAuth, async (c) => {
 pushRoutes.get("/push/tokens", requireAuth, async (c) => {
   const { user } = auth(c);
   const rows = await c.env.DB.prepare(
-    `SELECT token, platform, device_id, app_version, created_at, updated_at, last_sent_at, failure_count, disabled_at
+    // `last_failure` is the field that turns "the attempt failed" into a diagnosis: the first time a
+    // phone does not ring, this says whether FCM rejected the token, the credential is missing, or
+    // the network dropped it. It is the caller's own device, so there is nothing to withhold.
+    `SELECT token, platform, device_id, app_version, created_at, updated_at, last_sent_at, failure_count, last_failure, disabled_at
        FROM push_tokens WHERE user_id = ? ORDER BY updated_at DESC`,
   )
     .bind(user.id)

@@ -93,6 +93,8 @@ describe("push: a ringing call reaches the callee", () => {
     const row = tokens.body.items.find((item: any) => item.token.endsWith("0001"));
     expect(row).toBeTruthy();
     expect(row.failure_count).toBe(1);
+    // And why it failed, which is the field a support conversation turns on.
+    expect(row.last_failure).toBe("not_configured");
   });
 
   it("does not push a ring to the caller's own devices", async () => {
