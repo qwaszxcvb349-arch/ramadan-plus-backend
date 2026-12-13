@@ -39,7 +39,8 @@ A test suite passing is not a substitute for a live call, and this file never pr
 | calls: ring, answer, decline, end, signal relay | live | 17 numbered live calls |
 | calls: missed-call timeout, both logs | live | same run, steps 13-16 |
 | calls: media between two phones | **not proven** | no WebRTC stack in the sandbox and one egress address; the SDP and ICE in the proof were hand-written payloads the server relayed |
-| calls: relay fallback over Durable Objects | not proven | not built |
+| calls: relay fallback over Durable Objects | live | live run: too-soon refused, 6-second request recorded, a frame crossed each way, an outsider refused, both sockets closed on hangup |
+| calls: the relay carrying real audio | not proven | the frames in the live run were strings, not an Opus stream from a phone |
 | message edit | not proven | not built |
 | forward with a forwarded marker | not proven | not built |
 | starred messages | not proven | not built |
