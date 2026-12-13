@@ -25,6 +25,11 @@ export default defineWorkersConfig({
             ASSISTANT_MODEL: "test-model",
             GROQ_API_KEY: "test-groq-key",
             SELF_HEAL_TOKEN: "test-self-heal-token",
+            // A phone-code sender for the tests. The real deployment has none until a transport is
+            // chosen, which is why the routes answer `sms_not_configured` there and refuse rather
+            // than pretending a code went out.
+            SMS_WEBHOOK_URL: "https://sms.test/send",
+            SMS_WEBHOOK_TOKEN: "test-sms-token",
           },
         },
       },

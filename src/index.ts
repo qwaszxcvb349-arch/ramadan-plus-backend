@@ -5,6 +5,7 @@ import { errorResponse, errors } from "./lib/http";
 import { auth, requireAuth, serializeMe } from "./lib/auth";
 import { verifyJwt } from "./lib/crypto";
 import authRoutes from "./routes/auth";
+import phoneAuthRoutes from "./routes/phone-auth";
 import meRoutes from "./routes/me";
 import socialRoutes from "./routes/social";
 import chatRoutes from "./routes/chat";
@@ -53,6 +54,9 @@ app.get("/v1/config", (c) =>
 );
 
 app.route("/v1/auth", authRoutes);
+// Phone sign-in lives under the same prefix; it is its own file because the delivery rules and the
+// attempt counting are a different subject from passwords and Google.
+app.route("/v1/auth", phoneAuthRoutes);
 app.route("/v1", meRoutes);
 app.route("/v1", socialRoutes);
 app.route("/v1", chatRoutes);
