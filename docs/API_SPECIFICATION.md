@@ -428,6 +428,29 @@ and a `Retry-After: 2` header, never a `500`. Proven at 800 and 1,200 simultaneo
 - `GET /groups/{group_id}` also carries `my_permissions`: the four booleans for the caller, so a
   client does not have to infer what it may do from `my_role`.
 
+### Group switches: what a plain member may do
+
+Four switches on the group, WhatsApp's model, both layers enforced on the routes that name them.
+All four default to `true`, so a group that never opens the screen behaves as it always did, with
+one exception worth knowing: before these existed, only the owner and admins could edit a group's
+info or rotate its invite link. With `members_can_edit_info` and `members_can_invite_by_link` on by
+default, members may now do both, which is WhatsApp's behaviour. Set either to `false` to restore
+the tighter rule for a group.
+
+| Switch | Default | What it gates for a plain member, and the refusal |
+| --- | --- | --- |
+| `members_can_send` | `true` | `POST /conversations/{id}/messages` in the group conversation: `403` ("Only admins can send messages in this group."). Reading is unaffected. |
+| `members_can_edit_info` | `true` | `PATCH /groups/{id}` for name, description, avatar: `403` ("Only admins can edit this group's info.") |
+| `members_can_add_members` | `true` | `POST /groups/{id}/invites`: `403` ("Only admins can add members to this group.") |
+| `members_can_invite_by_link` | `true` | `POST /groups/{id}/invites/reset`: `403` ("Only admins can use this group's invite link.") |
+
+The switches themselves are not a member's to change: `PATCH /groups/{id}` with any of the four
+answers `403` ("Only the owner or an admin can change this group's permissions.") even when
+`members_can_edit_info` is on, because otherwise a member could grant themselves the power.
+
+`GET /groups/{id}` returns all four as booleans, plus `my_role` and `my_permissions`, so a composer
+can disable itself for a member who may not post. The owner is never limited by either layer.
+
 ### Admin permissions
 
 Four rights, stored per admin in `group_admin_rights`. The owner is never listed and always has all

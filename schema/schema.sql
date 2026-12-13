@@ -144,9 +144,16 @@ CREATE TABLE IF NOT EXISTS groups (
   owner_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   join_code     TEXT NOT NULL,
   visibility    TEXT NOT NULL DEFAULT 'private',
+  -- The four group-level switches. Defaults are WhatsApp's: everyone can post, edit the info, add
+  -- members and use the link. See migrations/0019_group_member_switches.sql.
+  members_can_send           INTEGER NOT NULL DEFAULT 1,
+  members_can_edit_info      INTEGER NOT NULL DEFAULT 1,
+  members_can_add_members    INTEGER NOT NULL DEFAULT 1,
+  members_can_invite_by_link INTEGER NOT NULL DEFAULT 1,
   created_at    TEXT NOT NULL,
   updated_at    TEXT NOT NULL
 );
+
 CREATE UNIQUE INDEX IF NOT EXISTS ux_groups_join_code ON groups(join_code);
 
 CREATE TABLE IF NOT EXISTS group_members (

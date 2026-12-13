@@ -34,6 +34,12 @@ async function groupView(c: Context<App>, groupId: string, userId: string) {
     my_role: membership.role,
     // What the caller may actually do here, so the client does not have to guess from the role.
     my_permissions: (await groupRights(c.env, groupId, userId))?.rights ?? { ...NO_RIGHTS },
+    // The group-level switches, so the settings screen can draw itself and the composer can disable
+    // posting for a member who may not post.
+    members_can_send: group.members_can_send !== 0,
+    members_can_edit_info: group.members_can_edit_info !== 0,
+    members_can_add_members: group.members_can_add_members !== 0,
+    members_can_invite_by_link: group.members_can_invite_by_link !== 0,
     member_count: count?.n ?? 0,
     join_code: group.join_code,
     conversation_id: conversation?.id ?? null,
@@ -100,19 +106,91 @@ export async function groupRights(
   };
 }
 
+/** Which group-level switch governs the same action for a plain member. */
+const MEMBER_SWITCH: Record<GroupRight, keyof GroupSwitches> = {
+  can_send_messages: "members_can_send",
+  can_edit_info: "members_can_edit_info",
+  can_add_members: "members_can_add_members",
+  can_invite_by_link: "members_can_invite_by_link",
+};
+
+/** The group-level switches: what a plain member may do. */
+export async function groupSwitches(env: Env, groupId: string): Promise<GroupSwitches | null> {
+  const row = await env.DB.prepare(
+    `SELECT members_can_send, members_can_edit_info, members_can_add_members, members_can_invite_by_link
+       FROM groups WHERE id = ?`,
+  )
+    .bind(groupId)
+    .first<any>();
+  if (!row) return null;
+  return {
+    members_can_send: row.members_can_send !== 0,
+    members_can_edit_info: row.members_can_edit_info !== 0,
+    members_can_add_members: row.members_can_add_members !== 0,
+    members_can_invite_by_link: row.members_can_invite_by_link !== 0,
+  };
+}
+
 /**
- * One capability, checked against the stored rights. The owner passes, an admin passes only with
- * the right, a plain member never does, and a stranger gets 404 rather than a hint that the group
- * exists.
+ * One capability, checked against both layers: the group switch for a plain member, the per-admin
+ * right for an admin, and neither for the owner. A stranger gets 404 rather than a hint that the
+ * group exists.
  */
 async function requireCapability(c: Context<App>, groupId: string, right: GroupRight) {
   const { user } = auth(c);
-  const found = await groupRights(c.env, groupId, user.id);
-  if (!found) throw errors.notFound();
-  if (found.role === "owner") return { user, role: found.role, rights: found.rights };
-  if (found.role === "admin" && found.rights[right]) return { user, role: found.role, rights: found.rights };
-  if (found.role === "admin") throw errors.forbidden("This admin does not have that permission in this group.");
-  throw errors.forbidden("You do not have permission in this group.");
+  const row = await c.env.DB.prepare(
+    `SELECT gm.role, g.members_can_send, g.members_can_edit_info, g.members_can_add_members,
+            g.members_can_invite_by_link,
+            r.can_send_messages, r.can_edit_info, r.can_add_members, r.can_invite_by_link
+       FROM group_members gm
+       JOIN groups g ON g.id = gm.group_id
+       LEFT JOIN group_admin_rights r ON r.group_id = gm.group_id AND r.user_id = gm.user_id
+      WHERE gm.group_id = ? AND gm.user_id = ?`,
+  )
+    .bind(groupId, user.id)
+    .first<any>();
+  if (!row) throw errors.notFound();
+  const role = row.role as "owner" | "admin" | "member";
+  const adminRights: GroupRights = {
+    can_send_messages: row.can_send_messages !== 0,
+    can_edit_info: row.can_edit_info !== 0,
+    can_add_members: row.can_add_members !== 0,
+    can_invite_by_link: row.can_invite_by_link !== 0,
+  };
+  const switches: GroupSwitches = {
+    members_can_send: row.members_can_send !== 0,
+    members_can_edit_info: row.members_can_edit_info !== 0,
+    members_can_add_members: row.members_can_add_members !== 0,
+    members_can_invite_by_link: row.members_can_invite_by_link !== 0,
+  };
+  if (role === "owner") return { user, role, rights: { ...ALL_RIGHTS }, switches };
+  if (role === "admin") {
+    if (adminRights[right]) return { user, role, rights: adminRights, switches };
+    throw errors.forbidden("This admin does not have that permission in this group.");
+  }
+  if (switches[MEMBER_SWITCH[right]]) return { user, role, rights: { ...NO_RIGHTS }, switches };
+  throw errors.forbidden(switchRefusal(right));
+}
+
+/** The words a member sees when a group switch stops them. */
+function switchRefusal(right: GroupRight): string {
+  switch (right) {
+    case "can_send_messages":
+      return "Only admins can send messages in this group.";
+    case "can_edit_info":
+      return "Only admins can edit this group's info.";
+    case "can_add_members":
+      return "Only admins can add members to this group.";
+    case "can_invite_by_link":
+      return "Only admins can use this group's invite link.";
+  }
+}
+
+export interface GroupSwitches {
+  members_can_send: boolean;
+  members_can_edit_info: boolean;
+  members_can_add_members: boolean;
+  members_can_invite_by_link: boolean;
 }
 
 /** Adding a member touches both the group roster and its conversation in one batch. */
@@ -240,7 +318,7 @@ groupRoutes.get("/groups/:id", requireAuth, async (c) => {
 
 groupRoutes.patch("/groups/:id", requireAuth, async (c) => {
   const groupId = c.req.param("id");
-  await requireCapability(c, groupId, "can_edit_info");
+  const { role } = await requireCapability(c, groupId, "can_edit_info");
   const body = await parseJson(
     c,
     z.object({
@@ -248,15 +326,46 @@ groupRoutes.patch("/groups/:id", requireAuth, async (c) => {
       description: z.string().max(300).optional(),
       avatar_media_id: z.string().max(40).optional(),
       join_code_rotate: z.boolean().optional(),
+      members_can_send: z.boolean().optional(),
+      members_can_edit_info: z.boolean().optional(),
+      members_can_add_members: z.boolean().optional(),
+      members_can_invite_by_link: z.boolean().optional(),
     }),
   );
+  // A member who may edit the group's info may change its name, description and picture. The policy
+  // switches are not theirs to flip: that would let them grant themselves the very power in question.
+  const policy =
+    body.members_can_send !== undefined ||
+    body.members_can_edit_info !== undefined ||
+    body.members_can_add_members !== undefined ||
+    body.members_can_invite_by_link !== undefined;
+  if (policy && role === "member") {
+    throw errors.forbidden("Only the owner or an admin can change this group's permissions.");
+  }
+  const bit = (value: boolean | undefined) => (value === undefined ? null : value ? 1 : 0);
   const newJoinCode = body.join_code_rotate ? newCode(6) : null;
   await c.env.DB.prepare(
     `UPDATE groups SET name = COALESCE(?, name), description = COALESCE(?, description),
-            avatar_media_id = COALESCE(?, avatar_media_id), join_code = COALESCE(?, join_code), updated_at = ?
+            avatar_media_id = COALESCE(?, avatar_media_id), join_code = COALESCE(?, join_code),
+            members_can_send = COALESCE(?, members_can_send),
+            members_can_edit_info = COALESCE(?, members_can_edit_info),
+            members_can_add_members = COALESCE(?, members_can_add_members),
+            members_can_invite_by_link = COALESCE(?, members_can_invite_by_link),
+            updated_at = ?
       WHERE id = ?`,
   )
-    .bind(body.name ?? null, body.description ?? null, body.avatar_media_id ?? null, newJoinCode, nowIso(), groupId)
+    .bind(
+      body.name ?? null,
+      body.description ?? null,
+      body.avatar_media_id ?? null,
+      newJoinCode,
+      bit(body.members_can_send),
+      bit(body.members_can_edit_info),
+      bit(body.members_can_add_members),
+      bit(body.members_can_invite_by_link),
+      nowIso(),
+      groupId,
+    )
     .run();
   const { user } = auth(c);
   const conversation = await c.env.DB.prepare(`SELECT id FROM conversations WHERE group_id = ?`).bind(groupId).first<{ id: string }>();
@@ -295,12 +404,9 @@ groupRoutes.post("/groups/join", requireAuth, async (c) => {
 
 groupRoutes.post("/groups/:id/invites", requireAuth, async (c) => {
   const groupId = c.req.param("id");
-  const { user, role } = await requireRole(c, groupId, ["owner", "admin", "member"]);
-  // Members could already invite before this table existed and still can; the right governs admins.
-  if (role === "admin") {
-    const found = await groupRights(c.env, groupId, user.id);
-    if (!found?.rights.can_add_members) throw errors.forbidden("This admin does not have that permission in this group.");
-  }
+  // Both layers apply: an admin needs the right, a member needs the group switch, the owner needs
+  // neither.
+  const { user } = await requireCapability(c, groupId, "can_add_members");
   const body = await parseJson(c, z.object({ user_ids: z.array(z.string().max(40)).min(1).max(50) }));
   // Validate every target before creating any invite, so a request either invites
   // everyone it named or refuses with a reason. Silently skipping a target and

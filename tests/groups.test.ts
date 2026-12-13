@@ -163,9 +163,10 @@ describe("resetting the invite code", () => {
     const withNew = await api("/groups/join", { token: joiner.token, body: { join_code: newCodeValue } });
     expect(withNew.status).toBe(200);
 
-    // A plain member cannot rotate it, and neither can a stranger.
+    // A plain member may rotate it while members_can_invite_by_link is on, which is the default;
+    // a stranger cannot.
     const byMember = await api(`/groups/${groupId}/invites/reset`, { method: "POST", token: member.token, body: {} });
-    expect(byMember.status).toBe(403);
+    expect(byMember.status).toBe(200);
     const stranger = await newUser("غريب");
     const byStranger = await api(`/groups/${groupId}/invites/reset`, { method: "POST", token: stranger.token, body: {} });
     expect(byStranger.status).toBe(404);
@@ -284,5 +285,101 @@ describe("admin permissions", () => {
       can_invite_by_link: true,
     });
     expect(memberRow.permissions).toBe(null);
+  });
+});
+
+describe("the group-level switches", () => {
+  async function groupOfThree() {
+    const owner = await newUser("مالك");
+    const member = await newUser("عضو");
+    const stranger = await newUser("غريب");
+    const groupId = await makeGroup(owner.token, "مجموعة المفاتيح");
+    await befriend(owner, member);
+    const invite = await api(`/groups/${groupId}/invites`, { token: owner.token, body: { user_ids: [member.id] } });
+    await api(`/groups/invites/${invite.body.created[0]}/accept`, { method: "POST", token: member.token, body: {} });
+    const view = await api(`/groups/${groupId}`, { token: owner.token });
+    return { owner, member, stranger, groupId, conversationId: view.body.conversation_id as string, view };
+  }
+
+  it("defaults all four to true, as WhatsApp does", async () => {
+    const { view } = await groupOfThree();
+    expect(view.body.members_can_send).toBe(true);
+    expect(view.body.members_can_edit_info).toBe(true);
+    expect(view.body.members_can_add_members).toBe(true);
+    expect(view.body.members_can_invite_by_link).toBe(true);
+  });
+
+  it("turns the group into admins-only posting, and refuses a member in the same shape as an admin", async () => {
+    const { owner, member, groupId, conversationId } = await groupOfThree();
+    const patched = await api(`/groups/${groupId}`, {
+      method: "PATCH",
+      token: owner.token,
+      body: { members_can_send: false },
+    });
+    expect(patched.status).toBe(200);
+    expect(patched.body.members_can_send).toBe(false);
+
+    const byMember = await api(`/conversations/${conversationId}/messages`, {
+      token: member.token,
+      body: { client_id: "switch-send-1", type: "text", body: "هل أستطيع" },
+    });
+    expect(byMember.status).toBe(403);
+    expect(byMember.body.error.message).toBe("Only admins can send messages in this group.");
+
+    const byOwner = await api(`/conversations/${conversationId}/messages`, {
+      token: owner.token,
+      body: { client_id: "switch-send-2", type: "text", body: "أنا المالك" },
+    });
+    expect(byOwner.status).toBe(201);
+  });
+
+  it("lets a member edit the info by default, and stops them when the switch is off", async () => {
+    const { owner, member, groupId } = await groupOfThree();
+    const byMember = await api(`/groups/${groupId}`, { method: "PATCH", token: member.token, body: { name: "اسم من العضو" } });
+    expect(byMember.status).toBe(200);
+
+    await api(`/groups/${groupId}`, { method: "PATCH", token: owner.token, body: { members_can_edit_info: false } });
+    const refused = await api(`/groups/${groupId}`, { method: "PATCH", token: member.token, body: { name: "مرة أخرى" } });
+    expect(refused.status).toBe(403);
+    expect(refused.body.error.message).toBe("Only admins can edit this group's info.");
+  });
+
+  it("will not let a member change the switches themselves", async () => {
+    const { member, groupId } = await groupOfThree();
+    const attempt = await api(`/groups/${groupId}`, {
+      method: "PATCH",
+      token: member.token,
+      body: { members_can_send: false },
+    });
+    expect(attempt.status).toBe(403);
+    expect(attempt.body.error.message).toBe("Only the owner or an admin can change this group's permissions.");
+  });
+
+  it("gates adding members and the invite link on their switches", async () => {
+    const { owner, member, stranger, groupId } = await groupOfThree();
+    // The invite rule is unchanged: the target must be an accepted friend of whoever invites.
+    await befriend(member, stranger);
+    const before = await api(`/groups/${groupId}/invites`, { token: member.token, body: { user_ids: [stranger.id] } });
+    expect(before.status).toBe(201); // allowed by default
+
+    await api(`/groups/${groupId}`, {
+      method: "PATCH",
+      token: owner.token,
+      body: { members_can_add_members: false, members_can_invite_by_link: false },
+    });
+    const after = await api(`/groups/${groupId}/invites`, { token: member.token, body: { user_ids: [stranger.id] } });
+    expect(after.status).toBe(403);
+    const reset = await api(`/groups/${groupId}/invites/reset`, { method: "POST", token: member.token, body: {} });
+    expect(reset.status).toBe(403);
+    expect(reset.body.error.message).toBe("Only admins can use this group's invite link.");
+  });
+
+  it("reports the switches to a member too, so the composer can disable itself", async () => {
+    const { owner, member, groupId } = await groupOfThree();
+    await api(`/groups/${groupId}`, { method: "PATCH", token: owner.token, body: { members_can_send: false } });
+    const view = await api(`/groups/${groupId}`, { token: member.token });
+    expect(view.body.my_role).toBe("member");
+    expect(view.body.members_can_send).toBe(false);
+    expect(view.body.my_permissions.can_send_messages).toBe(false);
   });
 });
