@@ -25,9 +25,17 @@ id = "c5e703c77f074a9f9d4555e6c8f09a21"
 name = "INBOX"
 class_name = "Inbox"
 
+[[durable_objects.bindings]]
+name = "CALL_RELAY"
+class_name = "CallRelay"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Inbox"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["CallRelay"]
 
 [vars]
 ENVIRONMENT = "production"

@@ -942,6 +942,9 @@ media: offer, answer and ICE candidates are relayed over the socket and stored n
 free TURN relay available to this project, so a call connects peer to peer over STUN, and the relay
 fallback (audio only, engaged only after ICE fails) is the second stage. A call still ringing after
 45 seconds is a missed call by the server's decision and shows as missed in both people's logs.
+When ICE cannot connect the peers, `POST /v1/calls/{id}/relay` opens the fallback: a Durable
+Object forwards audio frames between the two sockets, audio only, engaged only after at least
+three seconds of failed ICE, and recorded on the call.
 
 ## 6f.1 Pins: order and who may unpin
 

@@ -106,3 +106,28 @@ answered, and it stops being a pipe the moment the call ends.
 
 The `calls` row: who called whom, in which conversation, audio or video, the four timestamps, the
 state, and who ended it and why. Nothing else. No SDP, no candidates, no media, no addresses.
+
+## 6f.7 The relay, when ICE cannot connect
+
+`POST /v1/calls/{id}/relay` with `{reason: "ice_failed", waited_ms}` is the fallback. It is only
+accepted for a call that is **answered**, and only after the client has waited at least **3 seconds**
+for its own ICE; a request before that is `409 relay_too_soon`. The wait is recorded on the call
+(`relay_used`, `relay_waited_ms`), so the fallback can be counted instead of assumed.
+
+The engagement condition lives on the client: only it knows that its own ICE found no working
+candidate pair, and the server cannot verify that. What the server does is refuse an instant request
+and keep the number, rather than let the relay become the default path.
+
+Both participants then connect to `GET /v1/calls/{id}/relay/ws?token=...` (the same token handling as
+the main socket). The Durable Object holds at most two sockets, forwards whatever one sends to the
+other, stores nothing, and cannot read the media: the phones' end-to-end DTLS-SRTP encryption runs
+through it exactly as it would through a TURN server. Frames over 16 KB are refused and the socket
+closed, so the path cannot be turned into a file transfer.
+
+**What this path costs.** It is TCP through one more hop, so a lost packet delays everything behind
+it. That is why the contract says audio only: a voice call at roughly 30-60 kbit/s survives this, and
+video does not. The app says this once, plainly, before a call on a difficult network, and does not
+dress it up.
+
+When the call ends, the relay is closed: the sockets are closed by the server, not left waiting for a
+client that may never come back.

@@ -21,6 +21,13 @@ const callRoutes = new Hono<App>();
  */
 export const RING_TIMEOUT_SECONDS = 45;
 
+/**
+ * How long the client must have waited for ICE before it may ask for the relay. Three seconds is
+ * roughly one ICE gathering cycle on a mobile network; asking before that means it never really
+ * tried.
+ */
+export const RELAY_MIN_WAIT_MS = 3000;
+
 /** A call that has been ringing past its timeout is missed, and one that is answered too long ago
  *  is over. Called on every read and from the cron, so the log is right without a per-call timer. */
 export async function expireStaleCalls(env: Env, now = new Date()): Promise<number> {
@@ -107,6 +114,17 @@ async function peerNames(env: Env, rows: CallRow[], viewerId: string): Promise<M
     .all<{ id: string; display_name: string | null }>();
   for (const row of found.results ?? []) map.set(row.id, row.display_name ?? null);
   return map;
+}
+
+
+/** Close the relay object for a finished call, if one was opened. Fire-and-forget. */
+function closeRelay(c: any, callId: string) {
+  try {
+    const stub = c.env.CALL_RELAY.get(c.env.CALL_RELAY.idFromName(callId));
+    c.executionCtx.waitUntil(stub.fetch(new Request("https://relay/close", { method: "POST" })).catch(() => undefined));
+  } catch {
+    // No relay was ever opened, or the runtime is gone: nothing to close.
+  }
 }
 
 /** The call, if this person is one of its two participants. Anyone else gets 404, not 403. */
@@ -209,6 +227,7 @@ callRoutes.post("/calls/:id/decline", requireAuth, async (c) => {
     .bind(state, now, user.id, reason, call.id, call.state)
     .run();
   if ((claimed.meta?.changes ?? 0) !== 1) throw errors.coded("call_not_active", 409, "This call is already over.");
+  closeRelay(c, call.id);
   const other = call.caller_id === user.id ? call.callee_id : call.caller_id;
   notify(c, c.env, [other], state === "declined" ? "call.declined" : "call.ended", {
     call_id: call.id,
@@ -232,6 +251,7 @@ callRoutes.post("/calls/:id/end", requireAuth, async (c) => {
       )
         .bind(now, user.id, call.id)
         .run();
+      closeRelay(c, call.id);
       notify(c, c.env, [call.callee_id], "call.ended", {
         call_id: call.id,
         conversation_id: call.conversation_id,
@@ -250,6 +270,7 @@ callRoutes.post("/calls/:id/end", requireAuth, async (c) => {
     .bind(now, user.id, call.id)
     .run();
   if ((claimed.meta?.changes ?? 0) !== 1) throw errors.coded("call_not_active", 409, "This call is already over.");
+  closeRelay(c, call.id);
   const other = call.caller_id === user.id ? call.callee_id : call.caller_id;
   notify(c, c.env, [other], "call.ended", {
     call_id: call.id,
@@ -290,6 +311,50 @@ callRoutes.post("/calls/:id/signal", requireAuth, async (c) => {
     payload: body.payload,
   });
   return c.body(null, 204);
+});
+
+/**
+ * Ask for the relay, after ICE has failed.
+ *
+ * The engagement condition lives on the client - only it knows that its own ICE found no working
+ * pair - and the server cannot prove it. What the server can do is refuse an instant request, record
+ * what the client declared, and count how often the fallback happens. A request that arrives before
+ * the minimum wait is refused rather than quietly accepted: the relay is the fallback, not a
+ * shortcut around connecting properly.
+ */
+callRoutes.post("/calls/:id/relay", requireAuth, async (c) => {
+  const { user, call } = await requireParticipant(c, c.req.param("id"));
+  const body = await parseJson(
+    c,
+    z.object({
+      reason: z.enum(["ice_failed"]),
+      waited_ms: z.number().int().min(0).max(120000),
+    }),
+  );
+  if (call.state !== "answered") {
+    throw errors.coded("call_not_active", 409, "The relay is only for a call in progress.");
+  }
+  if (body.waited_ms < RELAY_MIN_WAIT_MS) {
+    throw errors.coded(
+      "relay_too_soon",
+      409,
+      `The relay is a fallback. Give ICE at least ${Math.round(RELAY_MIN_WAIT_MS / 1000)} seconds before asking for it.`,
+    );
+  }
+  const now = nowIso();
+  await c.env.DB.prepare(`UPDATE calls SET relay_used = 1, relay_waited_ms = ? WHERE id = ? AND state = 'answered'`)
+    .bind(body.waited_ms, call.id)
+    .run();
+  // Tell the other side, so both phones move to the relay together instead of one of them waiting.
+  const other = call.caller_id === user.id ? call.callee_id : call.caller_id;
+  notify(c, c.env, [other], "call.relay", { call_id: call.id, conversation_id: call.conversation_id, by: user.id });
+  return c.json({
+    relay_used: true,
+    waited_ms: body.waited_ms,
+    recorded_at: now,
+    relay_path: `/v1/calls/${call.id}/relay/ws`,
+    note: "Connect with your access token as the token query parameter. Audio only on this path.",
+  });
 });
 
 /** One call, for a client that reconnects mid-call and needs to know where it stands. */

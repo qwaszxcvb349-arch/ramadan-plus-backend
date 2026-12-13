@@ -889,7 +889,10 @@ CREATE TABLE IF NOT EXISTS calls (
   answered_at     TEXT,
   ended_at        TEXT,
   ended_by        TEXT REFERENCES users(id) ON DELETE SET NULL,
-  end_reason      TEXT
+  end_reason      TEXT,
+  -- Set when the client asked for the relay after ICE failed, and how long it waited first.
+  relay_used      INTEGER NOT NULL DEFAULT 0,
+  relay_waited_ms INTEGER
 );
 CREATE INDEX IF NOT EXISTS ix_calls_conversation ON calls(conversation_id, started_at);
 CREATE INDEX IF NOT EXISTS ix_calls_open ON calls(state, started_at);

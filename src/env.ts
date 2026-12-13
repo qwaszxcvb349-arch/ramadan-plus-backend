@@ -5,6 +5,8 @@ export interface Env {
   MEDIA?: R2Bucket;
   MEDIA_KV: KVNamespace;
   INBOX: DurableObjectNamespace;
+  /** The fallback relay for calls whose peers cannot reach each other. See durable/call-relay.ts. */
+  CALL_RELAY: DurableObjectNamespace;
   ENVIRONMENT: string;
   JWT_SECRET: string;
   GOOGLE_CLIENT_ID: string;

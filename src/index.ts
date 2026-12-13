@@ -29,6 +29,7 @@ import { DEED_BY_ID } from "./domain/deeds";
 import { ensureAssignments } from "./routes/worship";
 
 export { Inbox } from "./durable/inbox";
+export { CallRelay } from "./durable/call-relay";
 
 const app = new Hono<App>();
 
@@ -162,6 +163,38 @@ app.get("/v1/ws", async (c) => {
   if (c.req.header("upgrade") !== "websocket") throw errors.validation({ upgrade: "Expected a WebSocket upgrade." });
   const stub = c.env.INBOX.get(c.env.INBOX.idFromName(payload.sub));
   return stub.fetch(new Request("https://inbox/ws", { headers: c.req.raw.headers }));
+});
+
+/**
+ * The relay socket for a call that ICE could not connect.
+ *
+ * The client only calls this after its own ICE has failed, and the server records the wait it
+ * declared (see POST /v1/calls/{id}/relay). Same token handling as /v1/ws: verified here, and the
+ * socket itself lives in the CallRelay object for that call.
+ */
+app.get("/v1/calls/:id/relay/ws", async (c) => {
+  const url = new URL(c.req.url);
+  const header = c.req.header("authorization") ?? "";
+  const token = url.searchParams.get("token") ?? (header.toLowerCase().startsWith("bearer ") ? header.slice(7) : "");
+  if (!token) throw errors.unauthorized();
+  const payload = await verifyJwt(token, c.env.JWT_SECRET);
+  if (!payload || payload.exp * 1000 < Date.now()) throw errors.unauthorized("Invalid or expired token.");
+  if (c.req.header("upgrade") !== "websocket") throw errors.validation({ upgrade: "Expected a WebSocket upgrade." });
+
+  const callId = c.req.param("id");
+  const call = await c.env.DB.prepare(`SELECT id, caller_id, callee_id, state, relay_used FROM calls WHERE id = ?`)
+    .bind(callId)
+    .first<{ id: string; caller_id: string; callee_id: string; state: string; relay_used: number }>();
+  if (!call || (call.caller_id !== payload.sub && call.callee_id !== payload.sub)) throw errors.notFound();
+  if (call.state !== "answered") throw errors.coded("call_not_active", 409, "The relay is only for a call in progress.");
+  if (call.relay_used !== 1) throw errors.coded("relay_not_enabled", 409, "Ask for the relay first.");
+
+  const stub = c.env.CALL_RELAY.get(c.env.CALL_RELAY.idFromName(callId));
+  return stub.fetch(
+    new Request("https://relay/ws", {
+      headers: { upgrade: "websocket", "x-user-id": payload.sub },
+    }),
+  );
 });
 
 app.notFound((c) => c.json({ error: { code: "not_found", message: "No such endpoint." } }, 404));
