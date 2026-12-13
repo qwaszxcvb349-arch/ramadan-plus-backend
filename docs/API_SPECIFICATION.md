@@ -297,7 +297,15 @@ user may add, and no endpoint exposes it in v1.
 - `DELETE /friends/{user_id}` → `204` (removes friendship; existing conversation stays but sending is blocked until re-friended).
 - `POST /blocks` `{ "user_id": "..." }` → `201`; `DELETE /blocks/{user_id}` → `204`; `GET /blocks` → list.
   Blocking removes friendship, pending requests, and hides both users' statuses and messages.
-- `POST /reports` → `{ "target_user_id", "target_type": "user"|"message"|"group"|"status", "target_id", "reason": "abuse"|"spam"|"harassment"|"other", "note" }` → `201 { "report_id": "..." }`.
+- `POST /reports` → `{ "target_user_id", "target_type": "user"|"message"|"group"|"status", "target_id", "reason": "abuse"|"spam"|"harassment"|"other", "note" }` → `201 { "report_id": "...", "status": "open", "stored": true, "duplicate": false }`.
+  A **message** report is accepted only from someone who can see that message; anyone else gets
+  `404`, and the snapshot stored with the report is taken from the database, never from the request
+  body.
+  **A second report of the same target by the same person is the same report**: it answers
+  `200 { "report_id": <the first one>, "status": ..., "duplicate": true }` and writes no new row.
+  The first report's `reason` and `note` stand; a repeat never overwrites them. A *different*
+  person reporting the same message is a new row, because "how many people reported this" is the
+  number that matters. Rate limit 10 reports a day per user.
 ### Statuses (24 hours)
 
 A status is one line of text or one picture that stops existing 24 hours after it is posted.
@@ -1006,11 +1014,23 @@ re-uploaded. Refused: forwarding a **view-once** message (`409 view_once_not_for
 would be a second copy of a one-time file), a target conversation the caller is not in (`404`), and a
 group where the caller may not speak (the same send rules as a new message).
 
-**Stars.** `PUT /v1/messages/{id}/star`, `DELETE /v1/messages/{id}/star`, `GET /v1/stars`. The star
-keeps its **own snapshot** - text, sender name, type, media kind, filename, when it was sent - so the
-starred list still renders after the message is deleted, and a file a star points at is not swept
-while the star exists. `GET /v1/stars` returns `message_exists` per item, so the client offers "go to
-message" only when there is a message to go to.
+**Stars.** `PUT /v1/messages/{id}/star`, `DELETE /v1/messages/{id}/star`, `GET /v1/stars`, and
+`GET /v1/messages/{id}/star`. The star keeps its **own snapshot** - text, sender name, type, media
+kind, filename, when it was sent - so the starred list still renders after the message is deleted,
+and a file a star points at is not swept while the star exists. `GET /v1/stars` returns
+`message_exists` per item, so the client offers "go to message" only when there is a message to go to.
+
+- `GET /v1/messages/{id}/star` → `200 { "message_id": "...", "starred": true|false, "starred_at":
+  "ISO"|null }`. It is the one call the long-press sheet needs before drawing the star filled or
+  hollow, and it answers for the caller only.
+- **Every message object carries `starred`** (`true`/`false`, never absent), computed for the caller:
+  the same message is `starred: false` for everyone else in the conversation. A star is private to
+  the person who made it, so the client must not use this field to infer anybody else's stars.
+- Both the flag and the route are member-only: a non-member, or a message that does not exist or was
+  deleted, answers `404`, the same as everywhere else in the chat routes. Unstarring a message that
+  is not starred answers `404`, not `204`.
+- A star survives the message and the file. It does not survive the person: deleting the account
+  removes their stars with it.
 
 **Documents.** `POST /v1/media` with `kind=document` and the file's own name. Allow-list:
 `application/pdf`, the three OOXML types (which sniff as zip), `application/zip` and `text/plain`;

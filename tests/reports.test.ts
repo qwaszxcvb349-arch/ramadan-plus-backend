@@ -34,6 +34,52 @@ describe("reports", () => {
     expect(JSON.parse(still.snapshot).body).toBe("كلام مسيء");
   });
 
+  it("treats a second report of the same message by the same person as the same report", async () => {
+    const a = await newUser("مرسل");
+    const b = await newUser("مبلّغ");
+    const { conversationId } = await befriend(a, b);
+    const sent = await api(`/conversations/${conversationId}/messages`, {
+      token: a.token,
+      body: { client_id: "report-twice-1", type: "text", body: "نفس الرسالة" },
+    });
+    const first = await api("/reports", {
+      method: "POST",
+      token: b.token,
+      body: { target_user_id: a.id, target_type: "message", target_id: sent.body.id, reason: "abuse" },
+    });
+    expect(first.status).toBe(201);
+    expect(first.body.duplicate).toBe(false);
+
+    const again = await api("/reports", {
+      method: "POST",
+      token: b.token,
+      body: { target_user_id: a.id, target_type: "message", target_id: sent.body.id, reason: "spam" },
+    });
+    expect(again.status).toBe(200);
+    expect(again.body.duplicate).toBe(true);
+    expect(again.body.report_id).toBe(first.body.report_id);
+
+    const rows = await env.DB.prepare(`SELECT COUNT(*) AS n FROM reports WHERE target_id = ?`)
+      .bind(sent.body.id)
+      .first<{ n: number }>();
+    expect(Number(rows!.n)).toBe(1);
+
+    // A different person reporting the same message is a different report: that count is the
+    // number a moderator needs, so it must not collapse into the first one.
+    const c = await newUser("مبلّغ آخر");
+    const { conversationId: secondConversation } = await befriend(a, c);
+    const other = await api(`/conversations/${secondConversation}/messages`, {
+      token: a.token,
+      body: { client_id: "report-third-1", type: "text", body: "رسالة أخرى" },
+    });
+    const byThird = await api("/reports", {
+      method: "POST",
+      token: c.token,
+      body: { target_user_id: a.id, target_type: "message", target_id: other.body.id, reason: "abuse" },
+    });
+    expect(byThird.status).toBe(201);
+  });
+
   it("refuses a report of a message the reporter cannot see", async () => {
     const a = await newUser("أ");
     const b = await newUser("ب");

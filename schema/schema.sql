@@ -141,6 +141,11 @@ CREATE TABLE IF NOT EXISTS reports (
   reviewed_by    TEXT REFERENCES users(id) ON DELETE SET NULL
 );
 
+-- One report per person per target (migration 0033): a repeat is the same report, not a second one.
+CREATE UNIQUE INDEX IF NOT EXISTS ux_reports_reporter_target
+  ON reports(reporter_id, target_type, target_id)
+  WHERE target_id IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS groups (
   id            TEXT PRIMARY KEY,
   name          TEXT NOT NULL,

@@ -109,6 +109,42 @@ describe("starred messages", () => {
     const after = await api("/stars", { token: b.token });
     expect(after.body.items.find((s: any) => s.message_id === sent.body.id)).toBeUndefined();
   });
+  it("tells the sheet whether this person starred the message, and keeps it private", async () => {
+    const a = await newUser("مرسل");
+    const b = await newUser("نجم");
+    const c = await newUser("قارئ");
+    const { conversationId } = await befriend(a, b);
+    const sent = await api(`/conversations/${conversationId}/messages`, {
+      token: a.token,
+      body: { client_id: "star-flag-1", type: "text", body: "رسالة للنجم" },
+    });
+
+    // Before anyone stars it, the field is there and false, not missing.
+    const listed = await api(`/conversations/${conversationId}/messages`, { token: b.token });
+    const before = listed.body.items.find((m: any) => m.id === sent.body.id);
+    expect(before.starred).toBe(false);
+    const asked = await api(`/messages/${sent.body.id}/star`, { token: b.token });
+    expect(asked.status).toBe(200);
+    expect(asked.body).toEqual({ message_id: sent.body.id, starred: false, starred_at: null });
+
+    await api(`/messages/${sent.body.id}/star`, { method: "PUT", token: b.token });
+
+    // The star is the caller's own: b sees true, the sender and an outsider see false.
+    const afterB = await api(`/conversations/${conversationId}/messages`, { token: b.token });
+    expect(afterB.body.items.find((m: any) => m.id === sent.body.id).starred).toBe(true);
+    const afterA = await api(`/conversations/${conversationId}/messages`, { token: a.token });
+    expect(afterA.body.items.find((m: any) => m.id === sent.body.id).starred).toBe(false);
+    const askedB = await api(`/messages/${sent.body.id}/star`, { token: b.token });
+    expect(askedB.body.starred).toBe(true);
+    expect(askedB.body.starred_at).toBeTruthy();
+
+    // Somebody outside the conversation cannot ask: same 404 as a message that is not there.
+    expect((await api(`/messages/${sent.body.id}/star`, { token: c.token })).status).toBe(404);
+
+    // And unstarring clears the flag again.
+    await api(`/messages/${sent.body.id}/star`, { method: "DELETE", token: b.token });
+    expect((await api(`/messages/${sent.body.id}/star`, { token: b.token })).body.starred).toBe(false);
+  });
 });
 
 describe("documents", () => {

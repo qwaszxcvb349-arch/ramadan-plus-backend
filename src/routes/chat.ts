@@ -199,8 +199,26 @@ async function quoteContext(c: Context<App>, env: Env, rows: any[]): Promise<Map
 }
 
 /** Everything serializeMessage needs about a page of rows, in two queries at most. */
+/** Which of these messages this person has starred. One query for the whole page, never one each. */
+async function starredIds(env: Env, rows: any[], userId: string): Promise<Set<string>> {
+  const ids = rows.map((row) => row.id);
+  if (!ids.length) return new Set();
+  const placeholders = ids.map(() => "?").join(",");
+  const found = await env.DB.prepare(
+    `SELECT message_id FROM starred_messages WHERE user_id = ? AND message_id IN (${placeholders})`,
+  )
+    .bind(userId, ...ids)
+    .all<{ message_id: string }>();
+  return new Set((found.results ?? []).map((row) => row.message_id));
+}
+
 async function messageExtras(c: Context<App>, env: Env, rows: any[]) {
-  return { viewOnce: await viewOnceReceipts(env, rows, auth(c).user.id), quotes: await quoteContext(c, env, rows) };
+  const userId = auth(c).user.id;
+  return {
+    viewOnce: await viewOnceReceipts(env, rows, userId),
+    quotes: await quoteContext(c, env, rows),
+    stars: await starredIds(env, rows, userId),
+  };
 }
 
 async function serializeMessage(
@@ -210,7 +228,11 @@ async function serializeMessage(
   reactions?: Map<string, ReactionSummary[]>,
   mentions?: Map<string, string[]>,
   mentionUsers?: Map<string, MentionUser>,
-  extras?: { viewOnce?: Map<string, { opened_at: string; opened_by: string[] }>; quotes?: Map<string, any> },
+  extras?: {
+    viewOnce?: Map<string, { opened_at: string; opened_by: string[] }>;
+    quotes?: Map<string, any>;
+    stars?: Set<string>;
+  },
 ) {
   return {
     id: row.id,
@@ -275,6 +297,10 @@ async function serializeMessage(
     edited_at: row.edited_at ?? null,
     // A marker the client draws without having to compare two dates.
     edited: !!row.edited_at,
+    // Whether *this* person starred this message. A star is private: the field is computed for the
+    // caller, and another member of the group reading the same message gets false. Without it the
+    // long-press sheet has to ask per message, which is a round trip per bubble.
+    starred: extras?.stars?.has(row.id) ?? false,
     deleted_at: row.deleted_at,
     reactions: reactions?.get(row.id) ?? [],
   };
@@ -1459,6 +1485,29 @@ chat.post("/messages/:id/forward", requireAuth, async (c) => {
  * message deleted afterwards still shows in the starred list, and its file is not swept while a star
  * points at it, which is what makes the star worth having.
  */
+/**
+ * Whether this person starred this message. The answer the long-press sheet needs before it draws
+ * the star as filled or hollow, in one small call rather than by scanning `GET /stars`.
+ *
+ * A star is private to the person who made it, so the answer is computed for the caller only, and a
+ * non-member gets the same 404 as a message that does not exist.
+ */
+chat.get("/messages/:id/star", requireAuth, async (c) => {
+  const { user } = auth(c);
+  const messageId = c.req.param("id");
+  const row = await c.env.DB.prepare(`SELECT id, conversation_id, deleted_at FROM messages WHERE id = ?`)
+    .bind(messageId)
+    .first<any>();
+  if (!row || row.deleted_at) throw errors.notFound();
+  if (!(await conversationMember(c.env, row.conversation_id, user.id))) throw errors.notFound();
+  const star = await c.env.DB.prepare(
+    `SELECT starred_at FROM starred_messages WHERE user_id = ? AND message_id = ?`,
+  )
+    .bind(user.id, messageId)
+    .first<{ starred_at: string }>();
+  return c.json({ message_id: messageId, starred: Boolean(star), starred_at: star?.starred_at ?? null });
+});
+
 chat.put("/messages/:id/star", requireAuth, async (c) => {
   const { user } = auth(c);
   const row = await c.env.DB.prepare(

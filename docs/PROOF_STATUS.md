@@ -44,6 +44,8 @@ A test suite passing is not a substitute for a live call, and this file never pr
 | message edit | live | live run: sender's edit 200 with `edited` and mentions, somebody else 403 |
 | forward with a forwarded marker | live | live run: forwarded to a third account, `forwarded: true`, `forward_count: 1` |
 | starred messages | live | live run: star survived the sender's delete, listed from the snapshot with `message_exists: false` |
+| star: per-message `starred` flag and `GET /messages/{id}/star` | sandbox | tests only so far; the live run covers set/unset/list, not the flag |
+| reports: a repeat report by the same person is the same report | sandbox | tests only so far |
 | documents and a general file kind | live | live run: PDF uploaded with its Arabic name, sent, downloaded as an attachment; over-size 413; unlisted type 415 |
 | documents: the 1 GB project wall | sandbox | the check exists and is tested, but reaching 1 GB live was not attempted |
 | reports: snapshot of the reported message | live | 9 numbered live calls; the snapshot survived the sender deleting the message |

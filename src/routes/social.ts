@@ -305,8 +305,12 @@ social.post("/reports", requireAuth, async (c) => {
   }
 
   const id = newId();
-  await c.env.DB.prepare(
-    `INSERT INTO reports (id, reporter_id, target_user_id, target_type, target_id, reason, note, created_at, snapshot)
+  // A second report of the same thing by the same person is the same report, not a second row: the
+  // queue is what a person reads, and two identical rows would inflate one complaint into two. The
+  // unique index (migration 0033) is what makes this true under a double tap as well, so the insert
+  // is OR IGNORE and the existing row is read back when it did nothing.
+  const inserted = await c.env.DB.prepare(
+    `INSERT OR IGNORE INTO reports (id, reporter_id, target_user_id, target_type, target_id, reason, note, created_at, snapshot)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
     .bind(
@@ -321,9 +325,24 @@ social.post("/reports", requireAuth, async (c) => {
       snapshot,
     )
     .run();
+  if ((inserted.meta?.changes ?? 0) === 0 && body.target_id) {
+    const existing = await c.env.DB.prepare(
+      `SELECT id, status, created_at FROM reports WHERE reporter_id = ? AND target_type = ? AND target_id = ?`,
+    )
+      .bind(user.id, body.target_type, body.target_id)
+      .first<{ id: string; status: string; created_at: string }>();
+    if (existing) {
+      // The first report's reason stands: a repeat does not overwrite what the person said the
+      // first time, and the reporter is told plainly that this is the report already on file.
+      return c.json(
+        { report_id: existing.id, status: existing.status, stored: true, duplicate: true, created_at: existing.created_at },
+        200,
+      );
+    }
+  }
   // What the reporter is told is what actually happens: the report is saved, and this app has one
   // person who reads them, not a moderation team. Saying "our team will review" would be a lie.
-  return c.json({ report_id: id, status: "open", stored: true }, 201);
+  return c.json({ report_id: id, status: "open", stored: true, duplicate: false }, 201);
 });
 
 /** The one account allowed to read the queue. Unset means the queue does not exist. */
