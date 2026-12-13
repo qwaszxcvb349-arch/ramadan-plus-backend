@@ -152,6 +152,8 @@ CREATE TABLE IF NOT EXISTS groups (
   members_can_invite_by_link INTEGER NOT NULL DEFAULT 0,
   -- When 1, a valid join code files a request instead of adding the member.
   join_requests_enabled      INTEGER NOT NULL DEFAULT 0,
+  -- 0 = off, else the lifetime of a message in seconds. See migrations/0022_disappearing_messages.sql.
+  disappearing_seconds       INTEGER NOT NULL DEFAULT 0,
   created_at    TEXT NOT NULL,
   updated_at    TEXT NOT NULL
 );
@@ -381,7 +383,9 @@ CREATE TABLE IF NOT EXISTS messages (
   client_id           TEXT NOT NULL,
   created_at          TEXT NOT NULL,
   edited_at           TEXT,
-  deleted_at          TEXT
+  deleted_at          TEXT,
+  -- When this message stops existing, from the group timer in force when it was sent. NULL = never.
+  expires_at          TEXT
 );
 
 -- @mentions. One row per (message, mentioned person), ids only, so a rename does not break a
@@ -396,6 +400,7 @@ CREATE TABLE IF NOT EXISTS message_mentions (
 CREATE UNIQUE INDEX IF NOT EXISTS ux_messages_seq ON messages(conversation_id, seq);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_messages_client ON messages(conversation_id, sender_id, client_id);
 CREATE INDEX IF NOT EXISTS ix_messages_conversation ON messages(conversation_id, seq DESC);
+CREATE INDEX IF NOT EXISTS ix_messages_expires ON messages(expires_at) WHERE expires_at IS NOT NULL;
 -- My mentions, newest first, and my mentions in one thread.
 CREATE INDEX IF NOT EXISTS ix_message_mentions_user ON message_mentions(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS ix_message_mentions_conversation ON message_mentions(conversation_id, user_id);

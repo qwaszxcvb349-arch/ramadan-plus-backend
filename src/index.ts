@@ -19,6 +19,7 @@ import referenceRoutes from "./routes/references";
 import selfHealRoutes from "./routes/selfheal";
 import statusRoutes from "./routes/statuses";
 import errorRoutes, { purgeOldClientErrors } from "./routes/errors";
+import { purgeExpiredMessages } from "./routes/chat";
 import pushRoutes from "./routes/push";
 import { purgeExpiredStatuses } from "./routes/statuses";
 import { getPointsSummary } from "./domain/points";
@@ -172,5 +173,8 @@ export default {
     // Thirty days of the app's error log, minus the last row of any failure still recurring.
     const errorsPurged = await purgeOldClientErrors(env, 30);
     console.log(JSON.stringify({ event: "client_errors_purged", purged: errorsPurged }));
+    // Disappearing messages: the reads already hide an expired one, this removes the rows and bytes.
+    const messagesPurged = await purgeExpiredMessages(env);
+    console.log(JSON.stringify({ event: "messages_purged", purged: messagesPurged }));
   },
 };

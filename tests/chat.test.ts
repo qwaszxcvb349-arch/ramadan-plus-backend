@@ -403,3 +403,87 @@ describe("the mention rows a future lookup will read", () => {
     expect(message.body).toBe(null);
   });
 });
+
+describe("disappearing messages", () => {
+  it("freezes the group's timer onto the message and hides it once it is past", async () => {
+    const a = await newUser("أحمد");
+    const b = await newUser("مريم");
+    const { groupId, conversationId } = await makeGroup(a, [b]);
+
+    // Off by default: a message never expires.
+    const plain = await api(`/conversations/${conversationId}/messages`, {
+      token: a.token,
+      body: { client_id: "disappear-off-1", type: "text", body: "بلا مؤقت" },
+    });
+    expect(plain.status).toBe(201);
+    expect(plain.body.expires_at).toBe(null);
+
+    const on = await api(`/groups/${groupId}`, { method: "PATCH", token: a.token, body: { disappearing_seconds: 86400 } });
+    expect(on.status).toBe(200);
+    expect(on.body.disappearing_seconds).toBe(86400);
+
+    const timed = await api(`/conversations/${conversationId}/messages`, {
+      token: a.token,
+      body: { client_id: "disappear-on-1", type: "text", body: "تختفي بعد يوم" },
+    });
+    expect(timed.status).toBe(201);
+    expect(typeof timed.body.expires_at).toBe("string");
+    const lifetime = new Date(timed.body.expires_at).getTime() - new Date(timed.body.created_at).getTime();
+    expect(Math.round(lifetime / 1000)).toBe(86400);
+
+    // The message sent before the timer existed keeps its own lifetime: changing the setting does
+    // not reach back.
+    const stillThere = await api(`/conversations/${conversationId}/messages`, { token: b.token });
+    const old = stillThere.body.items.find((m: any) => m.id === plain.body.id);
+    expect(old.expires_at).toBe(null);
+
+    // Age the timed message past its expiry.
+    await env.DB.prepare(`UPDATE messages SET expires_at = ? WHERE id = ?`)
+      .bind("2020-01-01T00:00:00.000Z", timed.body.id)
+      .run();
+
+    const after = await api(`/conversations/${conversationId}/messages`, { token: b.token });
+    expect(after.body.items.map((m: any) => m.id)).not.toContain(timed.body.id);
+    expect(after.body.items.map((m: any) => m.id)).toContain(plain.body.id);
+
+    const search = await api(`/conversations/${conversationId}/search?q=${encodeURIComponent("تختفي")}`, { token: b.token });
+    expect(search.body.items.length).toBe(0);
+
+    const list = await api("/conversations", { token: b.token });
+    const row = list.body.items.find((i: any) => i.id === conversationId);
+    expect(row.last_message.id).toBe(plain.body.id);
+
+    const unread = await api(`/conversations/${conversationId}`, { token: b.token });
+    expect(unread.status).toBe(200);
+  });
+
+  it("refuses a timer that is not one of the four choices", async () => {
+    const a = await newUser("أ");
+    const b = await newUser("ب");
+    const { groupId } = await makeGroup(a, [b]);
+    const bad = await api(`/groups/${groupId}`, { method: "PATCH", token: a.token, body: { disappearing_seconds: 300 } });
+    expect(bad.status).toBe(400);
+    const off = await api(`/groups/${groupId}`, { method: "PATCH", token: a.token, body: { disappearing_seconds: 0 } });
+    expect(off.status).toBe(200);
+    expect(off.body.disappearing_seconds).toBe(0);
+  });
+
+  it("purges expired messages and their media in the cron", async () => {
+    const { purgeExpiredMessages } = await import("../src/routes/chat");
+    const a = await newUser("أ");
+    const b = await newUser("ب");
+    const { groupId, conversationId } = await makeGroup(a, [b]);
+    await api(`/groups/${groupId}`, { method: "PATCH", token: a.token, body: { disappearing_seconds: 86400 } });
+    const sent = await api(`/conversations/${conversationId}/messages`, {
+      token: a.token,
+      body: { client_id: "disappear-purge-1", type: "text", body: "ستُحذف" },
+    });
+    await env.DB.prepare(`UPDATE messages SET expires_at = ? WHERE id = ?`)
+      .bind("2020-01-01T00:00:00.000Z", sent.body.id)
+      .run();
+    const purged = await purgeExpiredMessages(env);
+    expect(purged).toBeGreaterThanOrEqual(1);
+    const rows = await env.DB.prepare(`SELECT 1 AS ok FROM messages WHERE id = ?`).bind(sent.body.id).all();
+    expect(rows.results.length).toBe(0);
+  });
+});

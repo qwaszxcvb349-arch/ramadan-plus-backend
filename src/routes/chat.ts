@@ -8,6 +8,7 @@ import { decodeCursor, encodeCursor, errors, nowIso, parseJson } from "../lib/ht
 import { newId } from "../lib/ids";
 import { notify } from "../lib/notify";
 import { enforceRateLimit } from "../lib/ratelimit";
+import { deleteMedia } from "../lib/storage";
 import {
   areFriends,
   conversationMember,
@@ -145,6 +146,9 @@ async function serializeMessage(
     mention_users: (mentions?.get(row.id) ?? []).map(
       (id) => mentionUsers?.get(id) ?? { user_id: id, display_name: null, avatar_url: null },
     ),
+    // Null when the message does not disappear. A client that shows a timer reads this, not the
+    // group's current setting, because this is the lifetime the message actually has.
+    expires_at: row.expires_at ?? null,
     state: row.state ?? "sent",
     created_at: row.created_at,
     edited_at: row.edited_at,
@@ -163,6 +167,35 @@ const MESSAGE_SELECT = `
     LEFT JOIN users u ON u.id = m.sender_id
     LEFT JOIN media md ON md.id = m.media_id
 `;
+
+/**
+ * Delete the messages whose group timer has run out, and the media they carried.
+ *
+ * The reads already hide an expired message, so this is not what makes it disappear; it is what
+ * stops the rows and their bytes from accumulating forever. Mentions, receipts and reactions go
+ * with the message through their foreign keys.
+ */
+export async function purgeExpiredMessages(env: Env): Promise<number> {
+  const now = nowIso();
+  const expired = await env.DB.prepare(
+    `SELECT id, media_id FROM messages WHERE expires_at IS NOT NULL AND expires_at <= ? LIMIT 500`,
+  )
+    .bind(now)
+    .all<{ id: string; media_id: string | null }>();
+  const rows = expired.results ?? [];
+  if (rows.length === 0) return 0;
+  for (const row of rows) {
+    if (row.media_id) {
+      const media = await env.DB.prepare(`SELECT r2_key FROM media WHERE id = ?`)
+        .bind(row.media_id)
+        .first<{ r2_key: string }>();
+      if (media) await deleteMedia(env, media.r2_key);
+      await env.DB.prepare(`DELETE FROM media WHERE id = ?`).bind(row.media_id).run();
+    }
+    await env.DB.prepare(`DELETE FROM messages WHERE id = ?`).bind(row.id).run();
+  }
+  return rows.length;
+}
 
 /** Membership is the only key to a conversation. A removed member gets 404, never a partial view. */
 async function requireMember(c: Context<App>, conversationId: string) {
@@ -337,12 +370,16 @@ chat.get("/conversations", requireAuth, async (c) => {
   const items = [];
   for (const row of rows.results) {
     const unread = await c.env.DB.prepare(
-      `SELECT COUNT(*) AS n FROM messages WHERE conversation_id = ? AND seq > ? AND sender_id != ?`,
+      `SELECT COUNT(*) AS n FROM messages
+        WHERE conversation_id = ? AND seq > ? AND sender_id != ? AND (expires_at IS NULL OR expires_at > ?)`,
     )
-      .bind(row.id, row.last_read_seq, user.id)
+      .bind(row.id, row.last_read_seq, user.id, nowIso())
       .first<{ n: number }>();
-    const last = await c.env.DB.prepare(`${MESSAGE_SELECT} WHERE m.conversation_id = ? ORDER BY m.seq DESC LIMIT 1`)
-      .bind(row.id)
+    const last = await c.env.DB.prepare(
+      `${MESSAGE_SELECT} WHERE m.conversation_id = ? AND (m.expires_at IS NULL OR m.expires_at > ?)
+        ORDER BY m.seq DESC LIMIT 1`,
+    )
+      .bind(row.id, nowIso())
       .first<any>();
     items.push({
       id: row.id,
@@ -434,8 +471,13 @@ chat.get("/conversations/:id/messages", requireAuth, async (c) => {
   const limit = Math.min(Number(c.req.query("limit") ?? 50) || 50, 100);
   const cursor = decodeCursor(c.req.query("cursor"));
   const beforeSeq = cursor?.seq ?? Number.MAX_SAFE_INTEGER;
-  const rows = await c.env.DB.prepare(`${MESSAGE_SELECT} WHERE m.conversation_id = ? AND m.seq < ? ORDER BY m.seq DESC LIMIT ?`)
-    .bind(conversation.id, beforeSeq, limit + 1)
+  // A message past its group timer is gone: not returned, not paged to, not counted. The row is
+  // still there until the daily purge, which is what keeps a read cheap.
+  const rows = await c.env.DB.prepare(
+    `${MESSAGE_SELECT} WHERE m.conversation_id = ? AND m.seq < ? AND (m.expires_at IS NULL OR m.expires_at > ?)
+      ORDER BY m.seq DESC LIMIT ?`,
+  )
+    .bind(conversation.id, beforeSeq, nowIso(), limit + 1)
     .all<any>();
   const page = rows.results.slice(0, limit);
   const reactions = await reactionsFor(c.env, page.map((row: any) => row.id), user.id);
@@ -458,9 +500,10 @@ chat.get("/conversations/:id/search", requireAuth, async (c) => {
        JOIN users u ON u.id = m.sender_id
        LEFT JOIN media md ON md.id = m.media_id
       WHERE f.body MATCH ? AND m.conversation_id = ? AND m.deleted_at IS NULL
+        AND (m.expires_at IS NULL OR m.expires_at > ?)
       ORDER BY m.seq DESC LIMIT 50`,
   )
-    .bind(q, conversation.id)
+    .bind(q, conversation.id, nowIso())
     .all<any>();
   const mentions = await mentionsFor(c.env, rows.results.map((row: any) => row.id));
   const mentionUsers = await loadMentionUsers(c, c.env, mentions);
@@ -568,14 +611,24 @@ chat.post("/conversations/:id/messages", requireAuth, async (c) => {
 
   const id = newId();
   const now = nowIso();
+  // The timer in force right now, frozen onto this message. Changing the group's timer later does
+  // not reach back: a message keeps the lifetime it was sent under.
+  let expiresAt: string | null = null;
+  if (conversation.type === "group" && conversation.group_id) {
+    const timer = await c.env.DB.prepare(`SELECT disappearing_seconds FROM groups WHERE id = ?`)
+      .bind(conversation.group_id)
+      .first<{ disappearing_seconds: number }>();
+    const seconds = timer?.disappearing_seconds ?? 0;
+    if (seconds > 0) expiresAt = new Date(Date.now() + seconds * 1000).toISOString();
+  }
   // seq is assigned by the database in one statement, so two senders can never take the same slot.
   // The message and its mention rows go in one batch, which D1 runs as one transaction: a message
   // is never stored without the mentions it carries.
   await c.env.DB.batch([
     c.env.DB.prepare(
       `INSERT INTO messages (id, conversation_id, seq, sender_id, type, body, media_id, metadata,
-                             reply_to_message_id, client_id, created_at)
-       SELECT ?1, ?2, COALESCE(MAX(seq), 0) + 1, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10
+                             reply_to_message_id, client_id, created_at, expires_at)
+       SELECT ?1, ?2, COALESCE(MAX(seq), 0) + 1, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11
          FROM messages WHERE conversation_id = ?2`,
     ).bind(
       id,
@@ -588,6 +641,7 @@ chat.post("/conversations/:id/messages", requireAuth, async (c) => {
       body.reply_to_message_id ?? null,
       body.client_id,
       now,
+      expiresAt,
     ),
     ...mentions.map((mentionedId) =>
       c.env.DB.prepare(

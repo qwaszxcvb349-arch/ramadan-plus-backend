@@ -42,6 +42,8 @@ async function groupView(c: Context<App>, groupId: string, userId: string) {
     members_can_invite_by_link: group.members_can_invite_by_link !== 0,
     // When true, a valid join code files a request instead of adding the member.
     join_requests_enabled: group.join_requests_enabled === 1,
+    // 0 = off, else the lifetime of a new message in seconds.
+    disappearing_seconds: group.disappearing_seconds ?? 0,
     member_count: count?.n ?? 0,
     join_code: group.join_code,
     conversation_id: conversation?.id ?? null,
@@ -205,13 +207,20 @@ export interface GroupSwitches {
 async function systemMessage(env: Env, conversationId: string, metadata: Record<string, unknown>): Promise<string> {
   const id = newId();
   const now = nowIso();
+  const timer = await env.DB.prepare(
+    `SELECT g.disappearing_seconds FROM conversations c JOIN groups g ON g.id = c.group_id WHERE c.id = ?`,
+  )
+    .bind(conversationId)
+    .first<{ disappearing_seconds: number }>();
+  const expiresAt =
+    (timer?.disappearing_seconds ?? 0) > 0 ? new Date(Date.now() + (timer?.disappearing_seconds ?? 0) * 1000).toISOString() : null;
   await env.DB.prepare(
     `INSERT INTO messages (id, conversation_id, seq, sender_id, sender_deleted, type, body, metadata,
-                           client_id, created_at)
-     SELECT ?1, ?2, COALESCE(MAX(seq), 0) + 1, NULL, 1, 'system', NULL, ?3, ?4, ?5
+                           client_id, created_at, expires_at)
+     SELECT ?1, ?2, COALESCE(MAX(seq), 0) + 1, NULL, 1, 'system', NULL, ?3, ?4, ?5, ?6
        FROM messages WHERE conversation_id = ?2`,
   )
-    .bind(id, conversationId, JSON.stringify(metadata), `system:${id}`, now)
+    .bind(id, conversationId, JSON.stringify(metadata), `system:${id}`, now, expiresAt)
     .run();
   await env.DB.prepare(`UPDATE conversations SET last_message_at = ? WHERE id = ?`).bind(now, conversationId).run();
   return id;
@@ -367,6 +376,8 @@ groupRoutes.patch("/groups/:id", requireAuth, async (c) => {
       members_can_add_members: z.boolean().optional(),
       members_can_invite_by_link: z.boolean().optional(),
       join_requests_enabled: z.boolean().optional(),
+      // Off, 24 hours, 7 days or 90 days. Anything else is refused rather than silently rounded.
+      disappearing_seconds: z.union([z.literal(0), z.literal(86400), z.literal(604800), z.literal(7776000)]).optional(),
     }),
   );
   // A member who may edit the group's info may change its name, description and picture. The policy
@@ -376,7 +387,8 @@ groupRoutes.patch("/groups/:id", requireAuth, async (c) => {
     body.members_can_edit_info !== undefined ||
     body.members_can_add_members !== undefined ||
     body.members_can_invite_by_link !== undefined ||
-    body.join_requests_enabled !== undefined;
+    body.join_requests_enabled !== undefined ||
+    body.disappearing_seconds !== undefined;
   if (policy && role === "member") {
     throw errors.forbidden("Only the owner or an admin can change this group's permissions.");
   }
@@ -390,6 +402,7 @@ groupRoutes.patch("/groups/:id", requireAuth, async (c) => {
             members_can_add_members = COALESCE(?, members_can_add_members),
             members_can_invite_by_link = COALESCE(?, members_can_invite_by_link),
             join_requests_enabled = COALESCE(?, join_requests_enabled),
+            disappearing_seconds = COALESCE(?, disappearing_seconds),
             updated_at = ?
       WHERE id = ?`,
   )
@@ -403,6 +416,7 @@ groupRoutes.patch("/groups/:id", requireAuth, async (c) => {
       bit(body.members_can_add_members),
       bit(body.members_can_invite_by_link),
       bit(body.join_requests_enabled),
+      body.disappearing_seconds ?? null,
       nowIso(),
       groupId,
     )

@@ -451,6 +451,27 @@ answers `403` ("Only the owner or an admin can change this group's permissions."
 `GET /groups/{id}` returns all four as booleans, plus `my_role` and `my_permissions`, so a composer
 can disable itself for a member who may not post. The owner is never limited by either layer.
 
+### Disappearing messages
+
+A per-group timer, `disappearing_seconds`, default `0` (off). The only accepted values are `0`,
+`86400` (24 hours), `604800` (7 days) and `7776000` (90 days); anything else is `400
+validation_failed` rather than silently rounded. Set it with `PATCH /groups/{id}
+{"disappearing_seconds": 86400}` (owner, or admin with `can_edit_info`); `GET /groups/{id}` returns
+it.
+
+A message takes the timer that was in force when it was sent, frozen onto the message as
+`expires_at` and returned on every message. Changing the group's timer later does not reach back:
+it neither resurrects old messages nor kills ones already sent. `expires_at` is `null` when the
+message does not disappear.
+
+Once `expires_at` has passed the message is gone from every read: the thread
+(`GET /conversations/{id}/messages`), search (`GET /conversations/{id}/search`), the `last_message`
+of a conversation row, and the unread count. It is not returned as a tombstone and its text is not
+searchable. A client showing a countdown reads `expires_at`, not the group's current setting.
+
+The 03:00 UTC cron deletes expired message rows and their media, so nothing accumulates; reads
+already hide them before that runs.
+
 ### Join requests
 
 A per-group flag, `join_requests_enabled`, default `false`: a valid join code puts you in at once,
