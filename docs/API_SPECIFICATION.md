@@ -1168,6 +1168,16 @@ a server (messages, gifts, friend requests, group activity, group reminders).
     `confidence: "limited"`, `sources: []`. The app will never receive a refusal inside a grounded
     answer, and a grounded answer is never `confidence: "limited"` unless the server itself put a
     "this needs a scholar" phrase in it.
+- **Fiqh passages are a fourth kind of source**, and they are the one that answers «ما حكم كذا». Each
+  is the book's own words, and its object is `{ "type": "fiqh", "id": "f:00016", "book": "بداية
+  المجتهد ونهاية المقتصد", "author": "ابن رشد الحفيد…", "died": 595, "school": "مقارن: يعرض مذاهب
+  الفقهاء وأدلتهم", "section": "كتاب الوضوء / الباب الثاني", "reference_ar": "بداية المجتهد… —
+  كتاب الوضوء / الباب الثاني", "text": "...", "source": "OpenITI", "source_url":
+  "https://openiti.org", "notice": "...", "matched": 2 }` with the same `credit` object. `died` is
+  the author's death year in AH. **The app must render `author` and `book` wherever the text
+  appears**: the licence (CC BY-NC-SA 4.0) requires attribution, and a position is meaningless
+  without the person who held it. `section` is the chapter the passage sits in, as the book's own
+  headings read.
 - **Surah facts are a third kind of source**, and they answer the "how many verses" and "which
   surah is longest" questions that no verse text can answer. When one is retrieved it comes first in
   the list, because the fact *is* the answer and the verses around it are noise. Its object is
@@ -1196,6 +1206,12 @@ a server (messages, gifts, friend requests, group activity, group reminders).
   happens.
   The server owns the system prompt: answers only from grounded Islamic sources, refuses to issue
   fatwas, and always says when a question needs a qualified scholar. The model key never reaches the app.
+- **What the assistant does with a fiqh passage is report positions, not issue a ruling.** The
+  prompt's rule reads: «إذا كانت المصادر تحوي نصوصًا فقهية (معرّفاتها تبدأ بـ f:) فاعرض الأقوال التي
+  يذكرها النص نفسه: لكل قول صاحبه كما سمّاه… ولا تنسب إلى مذهب قولًا لم يذكره النص». So a question
+  like «ما حكم من أفطر متعمدًا» comes back as what the book records - who said what, where they
+  differ - with the book and the author named, and a closing line that a personal case needs a
+  scholar. It is `confidence: "limited"` because the answer is a survey, not a verdict.
 - **The refusal to issue rulings is deliberate, and it is a product decision, not a bug.** The
   prompt's fifth rule reads: «لا تصدر فتوى، ولا تحكم حكمًا شرعيًا على مسألة شخصية. اشرح ما هو معروف عند
   أهل العلم، وانسب الأقوال لأصحابها بوصف عام، وقل بوضوح إن المسألة تحتاج سؤال عالم متخصص.» So a

@@ -56,7 +56,10 @@ A test suite passing is not a substitute for a live call, and this file never pr
 | AI assistant: provider failure rate | live | the 503s were provider rate limits, named in the log with the provider's own message |
 | AI assistant: surah facts (114 rows, verse counts, longest surah) | live | live run: «كم عدد آيات سورة البقرة؟» → grounded, cites `s:2`, "عدد آيات سورة البقرة 286 آية"; «ما أطول سورة في القرآن الكريم؟» → grounded, cites `s:2`, البقرة, 286 |
 | AI assistant: a stored decline is not replayed | live | the same two questions declined from the cache before the fix, with the declined rows still in `assistant_cache`, and answered after it |
-| AI assistant: fiqh corpus, the four schools attributed | not proven | source chosen and licence read (`docs/FIQH_CORPUS.md`); nothing ingested yet |
+| AI assistant: fiqh corpus ingested | live | 2,089 passages of بداية المجتهد in D1, 2,089 rows in the index (counted live after the import) |
+| AI assistant: a fiqh question answered with attributed positions | live | 10 of the 12 measured questions re-asked after the ingest: «ما هو دعاء القنوت؟» → grounded citing `f:00279`, «ما وقت صلاة العشاء؟» → `f:00200`, «ما حكم من أفطر متعمدًا…» → `f:00649`, «كفارة إفطار رمضان» → `f:00657`; all four were declines before |
+| AI assistant: the twelve-question coverage | live | after the ingest: 7 grounded, 4 declined of the 11 re-asked; declines left are عدد أيام رمضان, فضل صيام رمضان, الفجر في القاهرة, صيام المريض |
+| AI assistant: «ما حكم من جامع أهله في نهار رمضان؟» after the ingest | not proven | the run was cut before the eleventh question; its only live result is the pre-ingest decline |
 | self-heal intake | sandbox | test suite only |
 
 Anything not in this table has not been claimed anywhere.

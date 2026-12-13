@@ -19,7 +19,7 @@ import { normalizeArabic } from "./lib/normalize.mjs";
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 const FILE = path.join(ROOT, "corpus", "fiqh", "bidayat-al-mujtahid.txt");
 const OUT = process.argv[2] ?? "/tmp/fiqh";
-const PER_FILE = 400;
+const PER_FILE = 160;
 /** Roughly one screen of text: long enough to hold a position and its reason, short enough to rank. */
 const TARGET = 800;
 const MAX = 1800;
@@ -96,14 +96,19 @@ const rows = passages.map((passage, index) => {
 
 await mkdir(OUT, { recursive: true });
 let files = 0;
+// D1 refuses a single statement over about 100 KB with SQLITE_TOOBIG, and a passage is 750
+// characters, so the rows go in batches of 40: a batch is roughly 35 KB and the import runs.
+const ROWS_PER_STATEMENT = 15;
 for (let start = 0; start < rows.length; start += PER_FILE) {
   const chunk = rows.slice(start, start + PER_FILE);
   const name = path.join(OUT, `fiqh-${String(files).padStart(3, "0")}.sql`);
-  await writeFile(
-    name,
-    `INSERT OR REPLACE INTO grounding_fiqh (id, book, author, died, school, section, seq, text, search_text, source, source_url, notice) VALUES\n${chunk.join(",\n")};\n`,
-    "utf8",
-  );
+  const statements = [];
+  for (let at = 0; at < chunk.length; at += ROWS_PER_STATEMENT) {
+    statements.push(
+      `INSERT OR REPLACE INTO grounding_fiqh (id, book, author, died, school, section, seq, text, search_text, source, source_url, notice) VALUES\n${chunk.slice(at, at + ROWS_PER_STATEMENT).join(",\n")};`,
+    );
+  }
+  await writeFile(name, statements.join("\n") + "\n", "utf8");
   files += 1;
 }
 await writeFile(
