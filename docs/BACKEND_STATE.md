@@ -74,3 +74,25 @@ is stable across devices. Deriving the assignment ids from the person and the da
 remove those 30 writes and leave only the completions, roughly a 6-30x cut in the dominant write
 cost. It changes the shape of `assignment_id`, which the app stores, so it is a decision, not a
 cleanup.
+
+## @mentions in group chat
+
+A message carries `mentions: string[]` (the mentioned user ids) and `mention_users`
+(`{user_id, display_name, avatar_url}[]`, named as they are now). Both come back on every message
+in a thread, on search results, on the last message of a conversation row, on the send response,
+and in the `message.new` socket event.
+
+Ids, not names: the mention is a link to a person, so renaming that person or the group does not
+break it, and the words the person typed stay in `body` exactly as typed. Only ids that are members
+of the conversation at send time are kept; an id that is not a member is dropped rather than
+rejecting the send, so a stale picker cannot fail a message. The response shows what was kept.
+
+`message_mentions(message_id, user_id, conversation_id, created_at)` is the table, one row per
+mentioned person, written in the same D1 batch as the message. Deleting a message deletes its
+mention rows. `ix_message_mentions_user` makes "my mentions, newest first" one index scan and
+`ix_message_mentions_conversation` does the same per thread; the route that serves them is not
+written yet.
+
+The composer's picker uses `GET /groups/{id}/members`, which returns
+`{items: [{user_id, display_name, avatar_url, role, joined_at, points}], next_cursor: null}` to a
+member of the group and 404 to anyone else. That route predates mentions and needed no change.

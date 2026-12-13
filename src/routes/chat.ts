@@ -50,27 +50,39 @@ export interface MentionUser {
   avatar_url: string | null;
 }
 
-/** The ids a message mentions. Tolerates NULL, a broken string, or anything that is not an array. */
-export function parseMentions(raw: unknown): string[] {
-  if (typeof raw !== "string" || raw.length === 0) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string" && id.length > 0) : [];
-  } catch {
-    return [];
+/** The ids each message on this page mentions, in one query. */
+export async function mentionsFor(env: Env, messageIds: string[]): Promise<Map<string, string[]>> {
+  const map = new Map<string, string[]>();
+  const ids = messageIds.filter(Boolean).slice(0, 200);
+  if (ids.length === 0) return map;
+  const placeholders = ids.map(() => "?").join(",");
+  const rows = await env.DB.prepare(
+    `SELECT message_id, user_id FROM message_mentions WHERE message_id IN (${placeholders}) ORDER BY created_at ASC`,
+  )
+    .bind(...ids)
+    .all<{ message_id: string; user_id: string }>();
+  for (const row of rows.results ?? []) {
+    const list = map.get(row.message_id) ?? [];
+    list.push(row.user_id);
+    map.set(row.message_id, list);
   }
+  return map;
 }
 
 /**
- * The people a whole page of messages mentions, in one query.
+ * The people a whole page of messages mentions, named, in one query.
  *
  * Resolving each message separately would be one query per message, and D1 allows 50 queries per
  * invocation on the free plan. This is called once per page and costs nothing when no message on
  * the page mentions anybody.
  */
-async function loadMentionUsers(c: Context<App>, env: Env, rows: any[]): Promise<Map<string, MentionUser>> {
+async function loadMentionUsers(
+  c: Context<App>,
+  env: Env,
+  mentions: Map<string, string[]>,
+): Promise<Map<string, MentionUser>> {
   const ids = new Set<string>();
-  for (const row of rows) for (const id of parseMentions(row.mentions)) ids.add(id);
+  for (const list of mentions.values()) for (const id of list) ids.add(id);
   const map = new Map<string, MentionUser>();
   if (ids.size === 0) return map;
   const list = [...ids].slice(0, 100);
@@ -86,11 +98,22 @@ async function loadMentionUsers(c: Context<App>, env: Env, rows: any[]): Promise
   return map;
 }
 
+/** What serializeMessage needs to render one or a few messages' mentions: two queries, not two per message. */
+async function mentionContext(
+  c: Context<App>,
+  env: Env,
+  rows: any[],
+): Promise<[Map<string, string[]>, Map<string, MentionUser>]> {
+  const mentions = await mentionsFor(env, rows.map((row) => row.id));
+  return [mentions, await loadMentionUsers(c, env, mentions)];
+}
+
 async function serializeMessage(
   c: Context<App>,
   env: Env,
   row: any,
   reactions?: Map<string, ReactionSummary[]>,
+  mentions?: Map<string, string[]>,
   mentionUsers?: Map<string, MentionUser>,
 ) {
   return {
@@ -113,13 +136,13 @@ async function serializeMessage(
       : null,
     metadata: row.metadata ? JSON.parse(row.metadata) : {},
     reply_to_message_id: row.reply_to_message_id,
-    // The ids, stored with the message. A mention is a link to a person, so it survives a rename
-    // of that person or of the group; the words the person typed are in `body` and are untouched.
-    mentions: parseMentions(row.mentions),
+    // The ids, from message_mentions. A mention is a link to a person, so it survives a rename of
+    // that person or of the group; the words the person typed are in `body` and are untouched.
+    mentions: mentions?.get(row.id) ?? [],
     // The same ids with the names as they are now, so the bubble does not have to resolve them and
     // a rename shows through. An id whose account is gone keeps its place with a null name: the
     // mention happened, the person is just no longer there to name.
-    mention_users: parseMentions(row.mentions).map(
+    mention_users: (mentions?.get(row.id) ?? []).map(
       (id) => mentionUsers?.get(id) ?? { user_id: id, display_name: null, avatar_url: null },
     ),
     state: row.state ?? "sent",
@@ -327,9 +350,7 @@ chat.get("/conversations", requireAuth, async (c) => {
       group_id: row.group_id,
       peer: row.type === "direct" ? await directPeer(c, row.id, user.id) : null,
       group: row.type === "group" ? await groupSummary(c, row.group_id) : null,
-      last_message: last
-        ? await serializeMessage(c, c.env, last, undefined, await loadMentionUsers(c, c.env, [last]))
-        : null,
+      last_message: last ? await serializeMessage(c, c.env, last, undefined, ...(await mentionContext(c, c.env, [last]))) : null,
       unread_count: unread?.n ?? 0,
       my_last_read_seq: row.last_read_seq,
       muted: (row.muted ?? 0) === 1,
@@ -418,9 +439,10 @@ chat.get("/conversations/:id/messages", requireAuth, async (c) => {
     .all<any>();
   const page = rows.results.slice(0, limit);
   const reactions = await reactionsFor(c.env, page.map((row: any) => row.id), user.id);
-  const mentionUsers = await loadMentionUsers(c, c.env, page);
+  const mentions = await mentionsFor(c.env, page.map((row: any) => row.id));
+  const mentionUsers = await loadMentionUsers(c, c.env, mentions);
   const items = [];
-  for (const row of page) items.push(await serializeMessage(c, c.env, row, reactions, mentionUsers));
+  for (const row of page) items.push(await serializeMessage(c, c.env, row, reactions, mentions, mentionUsers));
   const hasMore = rows.results.length > limit;
   return c.json({ items, next_cursor: hasMore ? encodeCursor({ seq: items[items.length - 1]?.seq }) : null });
 });
@@ -440,9 +462,10 @@ chat.get("/conversations/:id/search", requireAuth, async (c) => {
   )
     .bind(q, conversation.id)
     .all<any>();
-  const mentionUsers = await loadMentionUsers(c, c.env, rows.results);
+  const mentions = await mentionsFor(c.env, rows.results.map((row: any) => row.id));
+  const mentionUsers = await loadMentionUsers(c, c.env, mentions);
   const items = [];
-  for (const row of rows.results) items.push(await serializeMessage(c, c.env, row, undefined, mentionUsers));
+  for (const row of rows.results) items.push(await serializeMessage(c, c.env, row, undefined, mentions, mentionUsers));
   return c.json({ items, next_cursor: null });
 });
 
@@ -521,19 +544,21 @@ chat.post("/conversations/:id/messages", requireAuth, async (c) => {
     .bind(conversation.id, user.id, body.client_id)
     .first<any>();
   if (existing) {
-    return c.json(await serializeMessage(c, c.env, existing, undefined, await loadMentionUsers(c, c.env, [existing])));
+    return c.json(await serializeMessage(c, c.env, existing, undefined, ...(await mentionContext(c, c.env, [existing]))));
   }
 
   const id = newId();
   const now = nowIso();
   // seq is assigned by the database in one statement, so two senders can never take the same slot.
-  const insert = await c.env.DB.prepare(
-    `INSERT INTO messages (id, conversation_id, seq, sender_id, type, body, media_id, metadata,
-                           reply_to_message_id, client_id, created_at, mentions)
-     SELECT ?1, ?2, COALESCE(MAX(seq), 0) + 1, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11
-       FROM messages WHERE conversation_id = ?2`,
-  )
-    .bind(
+  // The message and its mention rows go in one batch, which D1 runs as one transaction: a message
+  // is never stored without the mentions it carries.
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `INSERT INTO messages (id, conversation_id, seq, sender_id, type, body, media_id, metadata,
+                             reply_to_message_id, client_id, created_at)
+       SELECT ?1, ?2, COALESCE(MAX(seq), 0) + 1, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10
+         FROM messages WHERE conversation_id = ?2`,
+    ).bind(
       id,
       conversation.id,
       user.id,
@@ -544,16 +569,21 @@ chat.post("/conversations/:id/messages", requireAuth, async (c) => {
       body.reply_to_message_id ?? null,
       body.client_id,
       now,
-      mentions.length > 0 ? JSON.stringify(mentions) : null,
-    )
-    .run();
+    ),
+    ...mentions.map((mentionedId) =>
+      c.env.DB.prepare(
+        `INSERT OR IGNORE INTO message_mentions (message_id, user_id, conversation_id, created_at)
+         VALUES (?, ?, ?, ?)`,
+      ).bind(id, mentionedId, conversation.id, now),
+    ),
+  ]);
 
   const stored = await c.env.DB.prepare(`${MESSAGE_SELECT} WHERE m.id = ?`).bind(id).first<any>();
   if (!stored) throw errors.internal();
 
   await c.env.DB.prepare(`UPDATE conversations SET last_message_at = ? WHERE id = ?`).bind(now, conversation.id).run();
 
-  const message = await serializeMessage(c, c.env, stored, undefined, await loadMentionUsers(c, c.env, [stored]));
+  const message = await serializeMessage(c, c.env, stored, undefined, ...(await mentionContext(c, c.env, [stored])));
   const memberIds = await conversationMemberIds(c.env, conversation.id);
   notify(c, c.env, memberIds, "message.new", message);
   return c.json(message, 201);
@@ -615,9 +645,15 @@ chat.delete("/messages/:messageId", requireAuth, async (c) => {
   if (Date.now() - new Date(message.created_at).getTime() > 24 * 3600 * 1000) {
     throw errors.forbidden("Messages can only be deleted within 24 hours.");
   }
-  await c.env.DB.prepare(`UPDATE messages SET body = NULL, metadata = '{}', deleted_at = ? WHERE id = ?`)
-    .bind(nowIso(), message.id)
-    .run();
+  // The mention rows go with the words: a link into a message that no longer says anything is not
+  // something the mentioned person should still be sent to.
+  await c.env.DB.batch([
+    c.env.DB.prepare(`DELETE FROM message_mentions WHERE message_id = ?`).bind(message.id),
+    c.env.DB.prepare(`UPDATE messages SET body = NULL, metadata = '{}', deleted_at = ? WHERE id = ?`).bind(
+      nowIso(),
+      message.id,
+    ),
+  ]);
   const memberIds = await conversationMemberIds(c.env, message.conversation_id);
   notify(c, c.env, memberIds, "message.deleted", {
     conversation_id: message.conversation_id,

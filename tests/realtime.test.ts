@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SELF } from "cloudflare:test";
-import { api, befriend, newUser } from "./helpers";
+import { api, befriend, makeGroup, newUser } from "./helpers";
 
 async function connect(token: string): Promise<WebSocket> {
   const res = await SELF.fetch(`https://api.test/v1/ws?token=${encodeURIComponent(token)}`, {
@@ -44,6 +44,25 @@ describe("realtime fan-out", () => {
     expect(event.event).toBe("message.new");
     expect(event.data.body).toBe("وصلت؟");
     expect(event.data.conversation_id).toBe(conversationId);
+    socket.close();
+  });
+
+  it("carries mentions in the socket event, not only in the thread", async () => {
+    const a = await newUser("أحمد");
+    const b = await newUser("مريم");
+    const c = await newUser("يوسف");
+    const { conversationId } = await makeGroup(a, [b, c]);
+
+    const socket = await connect(b.token);
+    const waiting = nextEvent(socket);
+    await api(`/conversations/${conversationId}/messages`, {
+      token: a.token,
+      body: { client_id: "realtime-mention-1", type: "text", body: "@مريم انظري", mentions: [b.id] },
+    });
+    const event = await waiting;
+    expect(event.event).toBe("message.new");
+    expect(event.data.mentions).toEqual([b.id]);
+    expect(event.data.mention_users[0].display_name).toBe("مريم");
     socket.close();
   });
 });

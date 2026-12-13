@@ -356,3 +356,50 @@ describe("@mentions", () => {
     expect(refused.status).toBe(404);
   });
 });
+
+describe("the mention rows a future lookup will read", () => {
+  it("records each mention once and can be found by the mentioned person", async () => {
+    const a = await newUser("أحمد");
+    const b = await newUser("مريم");
+    const { conversationId } = await makeGroup(a, [b]);
+
+    const sent = await api(`/conversations/${conversationId}/messages`, {
+      token: a.token,
+      body: { client_id: "mention-row-1", type: "text", body: "@مريم", mentions: [b.id, b.id] },
+    });
+    expect(sent.status).toBe(201);
+
+    const rows = await env.DB.prepare(
+      `SELECT message_id, user_id, conversation_id FROM message_mentions WHERE user_id = ?`,
+    )
+      .bind(b.id)
+      .all<{ message_id: string; user_id: string; conversation_id: string }>();
+    expect(rows.results.length).toBe(1);
+    const row = rows.results[0];
+    expect(row?.message_id).toBe(sent.body.id);
+    expect(row?.conversation_id).toBe(conversationId);
+  });
+
+  it("takes the mentions with it when the message is deleted", async () => {
+    const a = await newUser("أحمد");
+    const b = await newUser("مريم");
+    const { conversationId } = await makeGroup(a, [b]);
+
+    const sent = await api(`/conversations/${conversationId}/messages`, {
+      token: a.token,
+      body: { client_id: "mention-row-2", type: "text", body: "@مريم ثم حذف", mentions: [b.id] },
+    });
+    const deleted = await api(`/messages/${sent.body.id}`, { method: "DELETE", token: a.token });
+    expect(deleted.status).toBe(204);
+
+    const rows = await env.DB.prepare(`SELECT 1 AS ok FROM message_mentions WHERE message_id = ?`)
+      .bind(sent.body.id)
+      .all();
+    expect(rows.results.length).toBe(0);
+
+    const thread = await api(`/conversations/${conversationId}/messages`, { token: b.token });
+    const message = thread.body.items.find((m: any) => m.id === sent.body.id);
+    expect(message.mentions).toEqual([]);
+    expect(message.body).toBe(null);
+  });
+});
