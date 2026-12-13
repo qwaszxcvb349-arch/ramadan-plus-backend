@@ -1074,10 +1074,14 @@ Three rules the client must follow, and the reasons they exist:
 
 **When a phone does not ring, the reason is readable.** `GET /v1/push/tokens` returns each of the
 caller's own devices with `last_sent_at`, `failure_count`, `last_failure` and `disabled_at`.
-`last_failure` is one of `not_configured` (the server has no FCM credential), `unregistered` (FCM
-says the token is dead), `credential_rejected`, `network`, `fcm_unavailable`, or a bare HTTP status.
-A send that succeeds clears it. That field is what to read first when somebody reports a call that
-did not ring, before assuming the client is at fault.
+`last_failure` is one of: `not_configured` (the server has no FCM credential), `token_unregistered`
+(FCM says the token is dead, e.g. the app was uninstalled), `token_invalid` (FCM rejected the token
+as malformed or belonging to another sender), `credential_rejected` (the server's own FCM credential
+is wrong), `network` (the call to FCM failed), `fcm_unavailable` (FCM answered 429 or 5xx), and
+`fcm_rejected` for anything else. A send that succeeds clears it and sets `last_sent_at`.
+`token_unregistered` and `token_invalid` also set `disabled_at`, so the server stops trying that
+device. That field is what to read first when somebody reports a call that did not ring, before
+assuming the client is at fault.
 
 ### 6f.d Refusals, so the screens can say the right sentence
 
