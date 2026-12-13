@@ -17,6 +17,9 @@ const ALLOWED: Record<string, { mime: string[]; limitKey: string }> = {
   image: { mime: ["image/jpeg", "image/png", "image/webp"], limitKey: "MEDIA_MAX_IMAGE_BYTES" },
   voice: { mime: ["audio/mp4", "audio/m4a", "audio/aac", "audio/mpeg", "audio/ogg"], limitKey: "MEDIA_MAX_VOICE_BYTES" },
   sticker: { mime: ["image/webp", "image/png"], limitKey: "MEDIA_MAX_STICKER_BYTES" },
+  // Video, so that a view-once video has something to seal. QuickTime is included because the
+  // Android picker hands .mov files through unchanged.
+  video: { mime: ["video/mp4", "video/quicktime"], limitKey: "MEDIA_MAX_VIDEO_BYTES" },
 };
 
 /** Sniff the real type from magic bytes. The client's Content-Type is a claim, not evidence. */
@@ -32,7 +35,14 @@ export function sniffMime(bytes: Uint8Array): string | null {
   }
   if (startsWith(0x4f, 0x67, 0x67, 0x53)) return "audio/ogg";
   if (startsWith(0x49, 0x44, 0x33)) return "audio/mpeg";
-  if (bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) return "audio/mp4";
+  if (bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
+    // An MP4 container is used for both voice notes and video. The brand at offset 8 is what tells
+    // them apart: "M4A " is an audio-only file, anything else here is video.
+    const brand = String.fromCharCode(bytes[8] ?? 0, bytes[9] ?? 0, bytes[10] ?? 0, bytes[11] ?? 0);
+    if (brand === "qt  ") return "video/quicktime";
+    if (brand.startsWith("M4A") || brand.startsWith("mp4a")) return "audio/mp4";
+    return "video/mp4";
+  }
   if (startsWith(0xff, 0xfb) || startsWith(0xff, 0xf3) || startsWith(0xff, 0xf2)) return "audio/mpeg";
   if (startsWith(0xff, 0xf1) || startsWith(0xff, 0xf9)) return "audio/aac";
   return null;
@@ -56,7 +66,7 @@ mediaRoutes.post("/media", requireAuth, async (c) => {
     throw errors.validation({ purpose: "purpose must be message or status." });
   }
   const rule = ALLOWED[kind];
-  if (!rule) throw errors.validation({ kind: "kind must be image, voice or sticker." });
+  if (!rule) throw errors.validation({ kind: "kind must be image, voice, sticker or video." });
   const raw = form.get("file");
   if (!raw || typeof raw === "string") throw errors.validation({ file: "Missing file." });
   const file = raw as unknown as { size: number; arrayBuffer(): Promise<ArrayBuffer> };

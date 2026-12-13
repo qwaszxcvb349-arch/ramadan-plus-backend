@@ -829,6 +829,7 @@ chat.post("/conversations/:id/messages", requireAuth, async (c) => {
       type: z.enum([
         "text",
         "image",
+        "video",
         "voice",
         "sticker",
         "gift",
