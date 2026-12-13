@@ -237,6 +237,9 @@ CREATE TABLE IF NOT EXISTS conversation_members (
   role            TEXT NOT NULL DEFAULT 'member',
   last_read_seq   INTEGER NOT NULL DEFAULT 0,
   muted           INTEGER NOT NULL DEFAULT 0,
+  -- Set when this person removed the conversation from their own list. A newer message brings it
+  -- back by comparison, so nothing is deleted and the other person never sees a change.
+  hidden_at       TEXT,
   joined_at       TEXT NOT NULL,
   PRIMARY KEY (conversation_id, user_id)
 );

@@ -93,11 +93,34 @@ chat.post("/conversations/group", requireAuth, async (c) => {
   return c.json(await conversationView(c, conversation.id));
 });
 
+/**
+ * Remove a conversation from my list. Not a delete: the messages stay, the other person's list is
+ * untouched, the thread still opens if either of us taps it, and the next message puts it back.
+ */
+chat.delete("/conversations/:id", requireAuth, async (c) => {
+  const { user } = auth(c);
+  const id = c.req.param("id");
+  const membership = await c.env.DB.prepare(
+    `SELECT conversation_id FROM conversation_members WHERE conversation_id = ? AND user_id = ?`,
+  )
+    .bind(id, user.id)
+    .first<{ conversation_id: string }>();
+  if (!membership) throw errors.notFound();
+  await c.env.DB.prepare(`UPDATE conversation_members SET hidden_at = ? WHERE conversation_id = ? AND user_id = ?`)
+    .bind(nowIso(), id, user.id)
+    .run();
+  return c.body(null, 204);
+});
+
 chat.get("/conversations", requireAuth, async (c) => {
   const { user } = auth(c);
   const rows = await c.env.DB.prepare(
+    // A conversation this person hid is not in their list, until something newer than the moment
+    // they hid it arrives. The membership row stays, so the thread still opens and nothing is lost.
     `SELECT c.*, cm.last_read_seq FROM conversations c
        JOIN conversation_members cm ON cm.conversation_id = c.id AND cm.user_id = ?1
+      WHERE cm.hidden_at IS NULL
+         OR (c.last_message_at IS NOT NULL AND c.last_message_at > cm.hidden_at)
       ORDER BY COALESCE(c.last_message_at, c.created_at) DESC
       LIMIT 50`,
   )

@@ -118,3 +118,44 @@ describe("RAMADAN CHAT", () => {
     expect(list.body.items.length).toBe(0);
   });
 });
+
+describe("removing a conversation from my list", () => {
+  it("hides it for me only, keeps the messages, and a new message brings it back", async () => {
+    const a = await newUser("أ");
+    const b = await newUser("ب");
+    const { conversationId } = await befriend(a, b);
+    await api(`/conversations/${conversationId}/messages`, {
+      token: a.token,
+      body: { client_id: "hide-msg-0001", type: "text", body: "قبل الحذف" },
+    });
+
+    const hidden = await api(`/conversations/${conversationId}`, { method: "DELETE", token: a.token });
+    expect(hidden.status).toBe(204);
+
+    const mine = await api("/conversations", { token: a.token });
+    expect(mine.body.items.map((item: any) => item.id)).not.toContain(conversationId);
+    // The other person still has it, with the message intact.
+    const theirs = await api("/conversations", { token: b.token });
+    expect(theirs.body.items.map((item: any) => item.id)).toContain(conversationId);
+    // And it still opens for the person who hid it, so the thread is not lost.
+    expect((await api(`/conversations/${conversationId}`, { token: a.token })).status).toBe(200);
+
+    // A newer message puts it back in the list without anyone touching the flag.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await api(`/conversations/${conversationId}/messages`, {
+      token: b.token,
+      body: { client_id: "hide-msg-0002", type: "text", body: "بعد الحذف" },
+    });
+    const again = await api("/conversations", { token: a.token });
+    expect(again.body.items.map((item: any) => item.id)).toContain(conversationId);
+  });
+
+  it("will not let me hide a conversation I am not in", async () => {
+    const a = await newUser("أ");
+    const b = await newUser("ب");
+    const stranger = await newUser("غريب");
+    const { conversationId } = await befriend(a, b);
+    expect((await api(`/conversations/${conversationId}`, { method: "DELETE", token: stranger.token })).status).toBe(404);
+    expect((await api("/conversations", { token: a.token })).body.items.map((item: any) => item.id)).toContain(conversationId);
+  });
+});
