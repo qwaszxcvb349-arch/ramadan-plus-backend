@@ -906,6 +906,14 @@ A post is one broadcast: text, one media item, or both. Only the owner may post.
 Nothing here is a stub: every route above writes or reads a row. A control the screen offers must map
 to one of these, and if it maps to nothing, it is a control that does nothing and should not ship.
 
+## 6d. Media in chat: image, video, sticker, and view-once
+
+Published on its own as [docs/VIEW_ONCE.md](VIEW_ONCE.md), because this file is now large enough that
+some readers truncate it. Video becomes a media kind; a view-once item is openable exactly once per
+recipient account, is refused to the sender, expires unopened after 14 days, is never reachable
+through the normal media route, is quoted without its media, and produces an Opened receipt only when
+the opener has read receipts on. The full contract, including every refusal code, is in that file.
+
 ## 7. Points, levels, badges, certificates
 
 Points are **server-authoritative**. The app never sends an amount. It reports an event; the
@@ -1235,4 +1243,3 @@ unknown fingerprint is `404`.
 The developer agent may open a pull request, run the tests, and report `fixing` / `fixed` /
 `wontfix` here. It may never merge, deploy, or touch a release. The loop ends at a pull request a
 person or the build agent reviews.
-
