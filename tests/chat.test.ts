@@ -1,3 +1,4 @@
+import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { api, befriend, newUser } from "./helpers";
 
@@ -157,5 +158,76 @@ describe("removing a conversation from my list", () => {
     const { conversationId } = await befriend(a, b);
     expect((await api(`/conversations/${conversationId}`, { method: "DELETE", token: stranger.token })).status).toBe(404);
     expect((await api("/conversations", { token: a.token })).body.items.map((item: any) => item.id)).toContain(conversationId);
+  });
+});
+
+describe("conversation settings, unread and reactions", () => {
+  it("sets muted, archived and pinned in one call, for me only", async () => {
+    const a = await newUser("أ");
+    const b = await newUser("ب");
+    const { conversationId } = await befriend(a, b);
+    const res = await api(`/conversations/${conversationId}/settings`, {
+      method: "PATCH",
+      token: a.token,
+      body: { muted: true, archived: true, pinned: true },
+    });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ conversation_id: conversationId, muted: true, archived: true, pinned: true });
+    // Turning one off leaves the others alone.
+    const partial = await api(`/conversations/${conversationId}/settings`, { method: "PATCH", token: a.token, body: { muted: false } });
+    expect(partial.body).toMatchObject({ muted: false, archived: true, pinned: true });
+    // The other person's own row is untouched.
+    const theirs = await env.DB.prepare(`SELECT muted, archived_at, pinned_at FROM conversation_members WHERE conversation_id = ? AND user_id = ?`)
+      .bind(conversationId, b.id)
+      .first<any>();
+    expect(theirs).toEqual({ muted: 0, archived_at: null, pinned_at: null });
+    // Someone outside the conversation gets a 404, not a silent success.
+    const stranger = await newUser("غريب");
+    expect((await api(`/conversations/${conversationId}/settings`, { method: "PATCH", token: stranger.token, body: { muted: true } })).status).toBe(404);
+  });
+
+  it("marks a conversation unread by moving the cursor back one message", async () => {
+    const a = await newUser("أ");
+    const b = await newUser("ب");
+    const { conversationId } = await befriend(a, b);
+    await api(`/conversations/${conversationId}/messages`, { token: a.token, body: { client_id: "unread-msg-01", type: "text", body: "واحد" } });
+    await api(`/conversations/${conversationId}/messages`, { token: a.token, body: { client_id: "unread-msg-02", type: "text", body: "اثنان" } });
+    await api(`/conversations/${conversationId}/read`, { method: "POST", token: b.token, body: { up_to_seq: 2 } });
+    const read = await api("/conversations", { token: b.token });
+    expect(read.body.items.find((item: any) => item.id === conversationId).unread_count).toBe(0);
+
+    const unread = await api(`/conversations/${conversationId}/unread`, { method: "POST", token: b.token, body: {} });
+    expect(unread.status).toBe(200);
+    expect(unread.body.unread_count).toBe(1);
+    const after = await api("/conversations", { token: b.token });
+    expect(after.body.items.find((item: any) => item.id === conversationId).unread_count).toBe(1);
+  });
+
+  it("reacts to a message, replaces my own reaction, and shows it in the list", async () => {
+    const a = await newUser("أ");
+    const b = await newUser("ب");
+    const { conversationId } = await befriend(a, b);
+    const sent = await api(`/conversations/${conversationId}/messages`, { token: a.token, body: { client_id: "react-msg-01", type: "text", body: "صلوا" } });
+    const messageId = sent.body.id as string;
+
+    const first = await api(`/messages/${messageId}/reactions`, { method: "PUT", token: b.token, body: { emoji: "🤲" } });
+    expect(first.status).toBe(200);
+    expect(first.body.reactions).toEqual([{ emoji: "🤲", count: 1, mine: true }]);
+
+    const replaced = await api(`/messages/${messageId}/reactions`, { method: "PUT", token: b.token, body: { emoji: "❤️" } });
+    expect(replaced.body.reactions).toEqual([{ emoji: "❤️", count: 1, mine: true }]);
+
+    // A second person's reaction is counted, and mine is still marked.
+    await api(`/messages/${messageId}/reactions`, { method: "PUT", token: a.token, body: { emoji: "❤️" } });
+    const list = await api(`/conversations/${conversationId}/messages`, { token: b.token });
+    const message = list.body.items.find((item: any) => item.id === messageId);
+    expect(message.reactions).toEqual([{ emoji: "❤️", count: 2, mine: true }]);
+
+    const removed = await api(`/messages/${messageId}/reactions`, { method: "DELETE", token: b.token });
+    expect(removed.body.reactions).toEqual([{ emoji: "❤️", count: 1, mine: false }]);
+
+    // Someone outside the conversation cannot react.
+    const stranger = await newUser("غريب");
+    expect((await api(`/messages/${messageId}/reactions`, { method: "PUT", token: stranger.token, body: { emoji: "👍" } })).status).toBe(404);
   });
 });

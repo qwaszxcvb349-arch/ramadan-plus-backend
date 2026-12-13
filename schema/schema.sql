@@ -240,6 +240,8 @@ CREATE TABLE IF NOT EXISTS conversation_members (
   -- Set when this person removed the conversation from their own list. A newer message brings it
   -- back by comparison, so nothing is deleted and the other person never sees a change.
   hidden_at       TEXT,
+  archived_at     TEXT,
+  pinned_at       TEXT,
   joined_at       TEXT NOT NULL,
   PRIMARY KEY (conversation_id, user_id)
 );
@@ -257,6 +259,14 @@ CREATE TABLE IF NOT EXISTS statuses (
 );
 CREATE INDEX IF NOT EXISTS ix_statuses_live ON statuses(expires_at);
 CREATE INDEX IF NOT EXISTS ix_statuses_user ON statuses(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS message_reactions (
+  message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  emoji      TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (message_id, user_id)
+);
 
 CREATE TABLE IF NOT EXISTS push_tokens (
   token        TEXT PRIMARY KEY,

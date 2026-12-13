@@ -18,7 +18,33 @@ import {
 
 const chat = new Hono<App>();
 
-async function serializeMessage(c: Context<App>, env: Env, row: any) {
+interface ReactionSummary {
+  emoji: string;
+  count: number;
+  mine: boolean;
+}
+
+/** Every reaction on a page of messages, in one query rather than one per message. */
+async function reactionsFor(env: Env, messageIds: string[], userId: string): Promise<Map<string, ReactionSummary[]>> {
+  const byMessage = new Map<string, ReactionSummary[]>();
+  if (messageIds.length === 0) return byMessage;
+  const placeholders = messageIds.map(() => "?").join(",");
+  const rows = await env.DB.prepare(
+    `SELECT message_id, emoji, COUNT(*) AS n, MAX(CASE WHEN user_id = ? THEN 1 ELSE 0 END) AS mine
+       FROM message_reactions WHERE message_id IN (${placeholders})
+      GROUP BY message_id, emoji ORDER BY MIN(created_at) ASC`,
+  )
+    .bind(userId, ...messageIds)
+    .all<any>();
+  for (const row of rows.results ?? []) {
+    const list = byMessage.get(row.message_id) ?? [];
+    list.push({ emoji: row.emoji, count: row.n, mine: row.mine === 1 });
+    byMessage.set(row.message_id, list);
+  }
+  return byMessage;
+}
+
+async function serializeMessage(c: Context<App>, env: Env, row: any, reactions?: Map<string, ReactionSummary[]>) {
   return {
     id: row.id,
     conversation_id: row.conversation_id,
@@ -43,6 +69,7 @@ async function serializeMessage(c: Context<App>, env: Env, row: any) {
     created_at: row.created_at,
     edited_at: row.edited_at,
     deleted_at: row.deleted_at,
+    reactions: reactions?.get(row.id) ?? [],
   };
 }
 
@@ -110,6 +137,98 @@ chat.delete("/conversations/:id", requireAuth, async (c) => {
     .bind(nowIso(), id, user.id)
     .run();
   return c.body(null, 204);
+});
+
+/**
+ * My own view of one conversation: muted, archived, pinned, in one PATCH because the long-press menu
+ * sets them together and three routes would be three chances to get half a change.
+ */
+chat.patch("/conversations/:id/settings", requireAuth, async (c) => {
+  const { user } = auth(c);
+  const id = c.req.param("id");
+  const body = await parseJson(
+    c,
+    z.object({
+      muted: z.boolean().optional(),
+      archived: z.boolean().optional(),
+      pinned: z.boolean().optional(),
+    }),
+  );
+  const membership = await c.env.DB.prepare(
+    `SELECT muted, archived_at, pinned_at FROM conversation_members WHERE conversation_id = ? AND user_id = ?`,
+  )
+    .bind(id, user.id)
+    .first<{ muted: number; archived_at: string | null; pinned_at: string | null }>();
+  if (!membership) throw errors.notFound();
+  const now = nowIso();
+  const muted = body.muted === undefined ? membership.muted : body.muted ? 1 : 0;
+  const archivedAt = body.archived === undefined ? membership.archived_at : body.archived ? (membership.archived_at ?? now) : null;
+  const pinnedAt = body.pinned === undefined ? membership.pinned_at : body.pinned ? (membership.pinned_at ?? now) : null;
+  await c.env.DB.prepare(
+    `UPDATE conversation_members SET muted = ?, archived_at = ?, pinned_at = ? WHERE conversation_id = ? AND user_id = ?`,
+  )
+    .bind(muted, archivedAt, pinnedAt, id, user.id)
+    .run();
+  return c.json({ conversation_id: id, muted: muted === 1, archived: archivedAt !== null, pinned: pinnedAt !== null });
+});
+
+/**
+ * Mark a conversation unread for me. There is no "unread" flag to keep in step with the messages:
+ * the read cursor is moved back one message, so the count the app already draws is one, and reading
+ * it again clears it exactly as before.
+ */
+chat.post("/conversations/:id/unread", requireAuth, async (c) => {
+  const { user } = auth(c);
+  const id = c.req.param("id");
+  const membership = await c.env.DB.prepare(
+    `SELECT last_read_seq FROM conversation_members WHERE conversation_id = ? AND user_id = ?`,
+  )
+    .bind(id, user.id)
+    .first<{ last_read_seq: number }>();
+  if (!membership) throw errors.notFound();
+  const newest = await c.env.DB.prepare(`SELECT MAX(seq) AS seq FROM messages WHERE conversation_id = ?`)
+    .bind(id)
+    .first<{ seq: number | null }>();
+  const seq = newest?.seq ?? 0;
+  if (seq === 0) return c.json({ conversation_id: id, unread_count: 0 });
+  const target = Math.max(0, seq - 1);
+  await c.env.DB.prepare(`UPDATE conversation_members SET last_read_seq = ? WHERE conversation_id = ? AND user_id = ?`)
+    .bind(target, id, user.id)
+    .run();
+  return c.json({ conversation_id: id, unread_count: seq - target });
+});
+
+/** React to a message. One reaction per person: a second emoji replaces the first. */
+chat.put("/messages/:id/reactions", requireAuth, async (c) => {
+  const { user } = auth(c);
+  const body = await parseJson(c, z.object({ emoji: z.string().min(1).max(16) }));
+  const message = await c.env.DB.prepare(`SELECT id, conversation_id FROM messages WHERE id = ?`)
+    .bind(c.req.param("id"))
+    .first<{ id: string; conversation_id: string }>();
+  if (!message) throw errors.notFound();
+  await requireMember(c, message.conversation_id);
+  await c.env.DB.prepare(
+    `INSERT INTO message_reactions (message_id, user_id, emoji, created_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT(message_id, user_id) DO UPDATE SET emoji = excluded.emoji, created_at = excluded.created_at`,
+  )
+    .bind(message.id, user.id, body.emoji, nowIso())
+    .run();
+  const reactions = await reactionsFor(c.env, [message.id], user.id);
+  return c.json({ message_id: message.id, reactions: reactions.get(message.id) ?? [] });
+});
+
+chat.delete("/messages/:id/reactions", requireAuth, async (c) => {
+  const { user } = auth(c);
+  const message = await c.env.DB.prepare(`SELECT id, conversation_id FROM messages WHERE id = ?`)
+    .bind(c.req.param("id"))
+    .first<{ id: string; conversation_id: string }>();
+  if (!message) throw errors.notFound();
+  await requireMember(c, message.conversation_id);
+  await c.env.DB.prepare(`DELETE FROM message_reactions WHERE message_id = ? AND user_id = ?`)
+    .bind(message.id, user.id)
+    .run();
+  const reactions = await reactionsFor(c.env, [message.id], user.id);
+  return c.json({ message_id: message.id, reactions: reactions.get(message.id) ?? [] });
 });
 
 chat.get("/conversations", requireAuth, async (c) => {
@@ -211,6 +330,7 @@ chat.get("/conversations/:id", requireAuth, async (c) => {
 });
 
 chat.get("/conversations/:id/messages", requireAuth, async (c) => {
+  const { user } = auth(c);
   const { conversation } = await requireMember(c, c.req.param("id"));
   const limit = Math.min(Number(c.req.query("limit") ?? 50) || 50, 100);
   const cursor = decodeCursor(c.req.query("cursor"));
@@ -218,8 +338,10 @@ chat.get("/conversations/:id/messages", requireAuth, async (c) => {
   const rows = await c.env.DB.prepare(`${MESSAGE_SELECT} WHERE m.conversation_id = ? AND m.seq < ? ORDER BY m.seq DESC LIMIT ?`)
     .bind(conversation.id, beforeSeq, limit + 1)
     .all<any>();
+  const page = rows.results.slice(0, limit);
+  const reactions = await reactionsFor(c.env, page.map((row: any) => row.id), user.id);
   const items = [];
-  for (const row of rows.results.slice(0, limit)) items.push(await serializeMessage(c, c.env, row));
+  for (const row of page) items.push(await serializeMessage(c, c.env, row, reactions));
   const hasMore = rows.results.length > limit;
   return c.json({ items, next_cursor: hasMore ? encodeCursor({ seq: items[items.length - 1]?.seq }) : null });
 });
