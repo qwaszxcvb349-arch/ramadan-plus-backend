@@ -807,6 +807,9 @@ above is what it is discarding.
 
 ## 6c. Channels
 
+> Published on its own as [docs/CHANNELS.md](CHANNELS.md) as well, for readers that truncate
+> large files. Same text, both places.
+
 A channel is a broadcast: one owner posts, anyone who follows reads. It is not a conversation and it
 has no members, no messages and no read receipts. The screen is the channel; the record is here.
 

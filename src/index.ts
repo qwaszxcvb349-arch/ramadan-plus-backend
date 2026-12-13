@@ -21,6 +21,7 @@ import statusRoutes from "./routes/statuses";
 import errorRoutes, { purgeOldClientErrors } from "./routes/errors";
 import { purgeExpiredMessages, purgeExpiredPins } from "./routes/chat";
 import pushRoutes from "./routes/push";
+import channelRoutes, { channelLandingPage } from "./routes/channels";
 import { purgeExpiredStatuses } from "./routes/statuses";
 import { getPointsSummary } from "./domain/points";
 import { DEED_BY_ID } from "./domain/deeds";
@@ -65,6 +66,9 @@ app.route("/v1", selfHealRoutes);
 app.route("/v1", statusRoutes);
 app.route("/v1", errorRoutes);
 app.route("/v1", pushRoutes);
+app.route("/v1", channelRoutes);
+// The page a copied channel link opens. Outside /v1 on purpose: it is a web page, not the API.
+app.get("/c/:handle", channelLandingPage);
 
 /**
  * Everything a second device needs to look like the first one, in one call.
