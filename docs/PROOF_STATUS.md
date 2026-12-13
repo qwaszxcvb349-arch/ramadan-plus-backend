@@ -36,6 +36,8 @@ A test suite passing is not a substitute for a live call, and this file never pr
 | group reminders: delivery, stale, daily | live | two cron ticks, notifications read back |
 | view-once: open, grant, refusals, expiry, receipt | live | 17 numbered live calls |
 | view-once: the media path after the grant | live | bytes served once, 12 bytes, then 410 |
+| once-types `image_once` / `video_once` end to end | live | live run: upload `kind=image_once` → `kind: image`, `view_once: true`, `url: null`; `kind=video_once` → `kind: video`, sealed; send `type: image_once` → 201 with `type: image_once`, state `unopened`, sender `can_open: false`; the recipient's thread reads `image_once` with `can_open: true`; open 200, second open 410 `view_once_already_opened`; the sender's row then reads `opened` with the receipt; `video_once` around an image file 422 `view_once_type_mismatch`; a plain `video` message still 201 |
+| view-once: a blurred preview of a sealed row | not proven, and not planned | there is no image pipeline in the worker, so no blurred thumbnail is produced; the sealed row carries no preview and no media url |
 | calls: ring, answer, decline, end, signal relay | live | 17 numbered live calls |
 | calls: missed-call timeout, both logs | live | same run, steps 13-16 |
 | calls: media between two phones | **not proven** | no WebRTC stack in the sandbox and one egress address; the SDP and ICE in the proof were hand-written payloads the server relayed |
