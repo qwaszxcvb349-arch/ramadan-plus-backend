@@ -175,10 +175,13 @@ async function readCache(env: any, key: string): Promise<AnswerPayload | null> {
   const ageDays = (Date.now() - Date.parse(row.created_at)) / 86400000;
   if (!Number.isFinite(ageDays) || ageDays > CACHE_TTL_DAYS) return null;
   const sources: GroundingSource[] = JSON.parse(row.sources ?? "[]");
-  // "Grounded" means the server copied a source into the answer. A row that claims otherwise is a
-  // leftover from before grounding existed: treat it as a miss and answer it properly instead of
-  // replaying an answer with no reference.
-  if (row.status === "grounded" && !sources.length) return null;
+  // Only a grounded answer that carries a source may be replayed. A row that claims grounding with
+  // no source is a leftover from before grounding existed, and a stored *decline* is worse than
+  // useless: it says "the corpus has nothing for this question", but the corpus changes - a surah
+  // table, a fiqh book, a corrected verse - and replaying the old refusal hides the new material
+  // for the whole cache lifetime. Declines are cheap to recompute (no model call, one index
+  // lookup), so they are always re-asked.
+  if (row.status !== "grounded" || !sources.length) return null;
   await env.DB.prepare(`UPDATE assistant_cache SET hits = hits + 1 WHERE question_key = ?`).bind(key).run();
   return {
     status: row.status === "grounded" ? "grounded" : "declined",
@@ -193,6 +196,9 @@ async function readCache(env: any, key: string): Promise<AnswerPayload | null> {
 }
 
 async function writeCache(env: any, key: string, result: AnswerPayload): Promise<void> {
+  // A decline is never stored: see readCache. Only an answer the server could point at a source for
+  // is worth keeping.
+  if (result.status !== "grounded" || !result.sources.length) return;
   await env.DB.prepare(
     `INSERT INTO assistant_cache (question_key, answer, sources, confidence, status, decline_reason, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)
