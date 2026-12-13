@@ -22,6 +22,11 @@ export interface Env {
   MEDIA_MAX_STICKER_BYTES: string;
   /** Service token for the developer agent that reads and closes self-heal incidents. Unset disables those routes. */
   SELF_HEAL_TOKEN?: string;
+  /**
+   * The Firebase service-account JSON for push, as a Worker secret. Unset means push is not
+   * configured, and the routes say so rather than pretending a notification was sent.
+   */
+  FCM_SERVICE_ACCOUNT?: string;
 }
 
 export interface AuthUser {

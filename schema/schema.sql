@@ -255,6 +255,21 @@ CREATE TABLE IF NOT EXISTS statuses (
 CREATE INDEX IF NOT EXISTS ix_statuses_live ON statuses(expires_at);
 CREATE INDEX IF NOT EXISTS ix_statuses_user ON statuses(user_id, created_at DESC);
 
+CREATE TABLE IF NOT EXISTS push_tokens (
+  token        TEXT PRIMARY KEY,
+  user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  platform     TEXT NOT NULL DEFAULT 'android',
+  device_id    TEXT,
+  app_version  TEXT,
+  created_at   TEXT NOT NULL,
+  updated_at   TEXT NOT NULL,
+  last_sent_at TEXT,
+  failure_count INTEGER NOT NULL DEFAULT 0,
+  last_failure TEXT,
+  disabled_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_push_tokens_user ON push_tokens(user_id, updated_at DESC);
+
 CREATE TABLE IF NOT EXISTS client_errors (
   id          TEXT PRIMARY KEY,
   user_id     TEXT REFERENCES users(id) ON DELETE CASCADE,
