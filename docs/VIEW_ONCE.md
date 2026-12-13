@@ -80,7 +80,9 @@ Every message that carries the flag returns this object. It is `null` on every o
   `expires_at`. It is false for the sender, always, and false once opened or expired. It is the
   client's only instruction about whether to offer a tap.
 
-The sender's own copy: `can_open` is false and `GET /v1/media/{id}` refuses the file. The server
+On a view-once message the `media` object still names the file's `kind` and `mime_type`, but its
+`url` is `null`: a link that answers 403 would only invite the client to show a broken image. The
+sender's own copy: `can_open` is false and `GET /v1/media/{id}` refuses the file. The server
 keeps the bytes until the recipient opens the item or it expires, and serves them to nobody in the
 meantime except through the single-use grant in 6d.4.
 

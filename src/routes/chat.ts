@@ -228,7 +228,14 @@ async function serializeMessage(
     type: row.type,
     body: row.body,
     media: row.media_id
-      ? { id: row.media_id, url: mediaUrl(c, row.media_id), kind: row.media_kind, mime_type: row.media_mime }
+      ? {
+          id: row.media_id,
+          // A view-once file has no url on the message: the only way in is opening it. Handing out a
+          // link that answers 403 would invite the client to try it and show a broken image.
+          url: row.view_once === 1 ? null : mediaUrl(c, row.media_id),
+          kind: row.media_kind,
+          mime_type: row.media_mime,
+        }
       : null,
     metadata: row.metadata ? JSON.parse(row.metadata) : {},
     reply_to_message_id: row.reply_to_message_id,
