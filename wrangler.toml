@@ -45,6 +45,10 @@ PBKDF2_ITERATIONS = "100000"
 ASSISTANT_DAILY_LIMIT = "30"
 # A model the shared Groq key actually has access to. llama-3.3-70b-versatile is not on it.
 ASSISTANT_MODEL = "qwen/qwen3.8-27b"
+# Left empty on purpose. The provider answered model_not_found for llama-3.3-70b-versatile on this
+# account, so a fallback here would be a second guaranteed failure. Fill it with a model the key
+# actually serves, and only then.
+ASSISTANT_MODEL_FALLBACK = ""
 # One budget for the whole service, because the model key is shared with ARTEMIS.
 ASSISTANT_GLOBAL_DAILY_LIMIT = "200"
 MEDIA_MAX_IMAGE_BYTES = "8388608"

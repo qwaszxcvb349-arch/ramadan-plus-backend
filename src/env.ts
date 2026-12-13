@@ -16,6 +16,8 @@ export interface Env {
   PBKDF2_ITERATIONS: string;
   ASSISTANT_DAILY_LIMIT: string;
   ASSISTANT_MODEL: string;
+  /** Tried when the configured model is rejected outright (400/404) or keeps failing. */
+  ASSISTANT_MODEL_FALLBACK?: string;
   ASSISTANT_GLOBAL_DAILY_LIMIT: string;
   GROQ_API_KEY: string;
   GROQ_BASE_URL?: string;

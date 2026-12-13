@@ -51,7 +51,9 @@ A test suite passing is not a substitute for a live call, and this file never pr
 | reports: queue disabled when no owner is set | live | same run, step 1: `503 reports_queue_disabled` |
 | push: FCM credential accepted | live | Google answered `UNREGISTERED` for a fake token, which only a valid credential produces |
 | push: a real notification on a real phone | **not proven** | no phone has ever registered a token; `push_tokens` has had zero rows |
-| AI assistant: answers, declines, cap | sandbox | test suite only; no live model call recorded |
+| AI assistant: answers, declines, cap | live | 12-question live run: 5 grounded, 7 declined, 0 errors |
+| AI assistant: a refusal never labelled grounded | live | live run: the Fajr-in-Cairo question now returns declined/limited, not grounded/high |
+| AI assistant: provider failure rate | live | the 503s were provider rate limits, named in the log with the provider's own message |
 | self-heal intake | sandbox | test suite only |
 
 Anything not in this table has not been claimed anywhere.

@@ -615,8 +615,32 @@ export interface ModelAnswer {
 }
 
 export type GuardOutcome =
-  | { ok: true; answer: string; sources: GroundingSource[] }
+  | { ok: true; answer: string; sources: GroundingSource[]; refusal?: boolean }
   | { ok: false; reason: GuardReason; detail?: string };
+
+/**
+ * The phrases a model uses when it is telling you it could not answer.
+ *
+ * A model that cites a source and then writes "لم أجد في المصادر..." has produced a refusal, not a
+ * grounded answer, and the difference matters: the app draws a refusal and a sourced answer
+ * differently, and dressing the first as the second is the one failure this guard must never allow.
+ */
+const REFUSAL_PATTERNS = [
+  /لم\s+أجد/,
+  /لم\s+نجد/,
+  /لم\s+أعثر/,
+  /لا\s+يوجد\s+في\s+(?:المصادر|النص|المعطيات)/,
+  /لم\s+يرد\s+في/,
+  /لا\s+تذكر\s+(?:المصادر|النصوص)/,
+  /لا\s+تحتوي\s+(?:المصادر|النصوص)/,
+  /لم\s+يتضمن\s+(?:المصدر|النص)/,
+  /المصادر\s+المتاحة\s+لا\s+تتضمن/,
+];
+
+/** True when the answer is a refusal wearing a citation, however politely it is worded. */
+export function isRefusalAnswer(answer: string): boolean {
+  return REFUSAL_PATTERNS.some((pattern) => pattern.test(answer));
+}
 
 export type GuardReason =
   | "malformed"
@@ -701,10 +725,17 @@ export async function verifyGroundedAnswer(
     return { ok: false, reason: "malformed", detail: "insufficient missing" };
   }
   if (value.insufficient) {
-    if (value.cites.length) return { ok: false, reason: "malformed", detail: "insufficient with cites" };
-    return { ok: true, answer: value.answer.trim(), sources: [] };
+    // A model that says "I could not answer" and also cites something is refusing, not lying about a
+    // source: the cites are noise on a refusal, and the app must show a refusal. Dropping them here
+    // turns a malformed reply into the correct outcome instead of a 503-shaped unverified decline.
+    return { ok: true, answer: value.answer.trim(), sources: [], refusal: true };
   }
   if (!value.cites.length) return { ok: false, reason: "no_cites" };
+  // Before anything is resolved: an answer that says it found nothing is a refusal. Returning it as
+  // a grounded answer with sources is exactly the mislabelling this guard exists to prevent.
+  if (isRefusalAnswer(value.answer)) {
+    return { ok: true, answer: value.answer.trim(), sources: [], refusal: true };
+  }
 
   const offered = options.candidates ? new Set(options.candidates) : null;
   const sources: GroundingSource[] = [];

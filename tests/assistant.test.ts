@@ -81,6 +81,32 @@ describe("assistant", () => {
     expect(res.body.answer).toContain("مش قادر أجاوب على السؤال ده من مصدر موثوق");
   });
 
+  it("never dresses a refusal as a grounded answer, even when the model cites a source", async () => {
+    // This is the failure the build agent found live: a refusal, two cited sources, status grounded,
+    // confidence high. The app would have shown it as a sourced answer.
+    stubModel({
+      answer: "لم أجد في المصادر المرفقة وقتًا محددًا لصلاة الفجر في القاهرة. والمسألة تحتاج سؤال عالم.",
+      cites: ["q:2:183"],
+      insufficient: false,
+    });
+    const user = await newUser("أ");
+    const res = await api("/assistant/ask", { token: user.token, body: { question: "ما وقت صلاة الفجر في القاهرة؟" } });
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe("declined");
+    expect(res.body.confidence).toBe("limited");
+    expect(res.body.sources).toEqual([]);
+    expect(res.body.decline_reason).toBe("insufficient");
+    // Retrieval did find something: the corpus has material, the answer still could not be built.
+    expect(res.body.retrieval_found).toBeGreaterThan(0);
+  });
+
+  it("reports how many sources retrieval found, so the two kinds of decline are distinguishable", async () => {
+    const user = await newUser("أ");
+    const nothing = await api("/assistant/ask", { token: user.token, body: { question: "كيف أبرمج تطبيق أندرويد بالكوتلن؟" } });
+    expect(nothing.body.decline_reason).toBe("no_source");
+    expect(nothing.body.retrieval_found).toBe(0);
+  });
+
   it("declines without calling the model when the corpus has nothing", async () => {
     // No interceptor registered: a model call would fail the test, which is the point.
     const user = await newUser("أ");

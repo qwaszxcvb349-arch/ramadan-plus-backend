@@ -1138,7 +1138,8 @@ a server (messages, gifts, friend requests, group activity, group reminders).
 
 - `POST /assistant/ask` `{ "question": "ما حكم من نسي الصيام؟", "locale": "ar", "context": { "screen": "quran" } }`
   → `200 { "status": "grounded"|"declined", "answer": "...", "sources": [...], "credits": [...],
-  "confidence": "high"|"limited", "decline_reason": null|"no_source"|"unverified",
+  "confidence": "high"|"limited", "decline_reason": null|"no_source"|"insufficient"|"unverified",
+  "retrieval_found": 0..24,
   "disclaimer_ar": "...", "request_id": "...", "cached": true|false, "context_turns": 0..6 }`.
 - `status` is the field the app branches on, and it is not the same thing as an error:
   - `"grounded"`: `sources` is non-empty and every source is a verse or a hadith the server
@@ -1156,6 +1157,17 @@ a server (messages, gifts, friend requests, group activity, group reminders).
     was never called), `insufficient` means the retrieved sources did not answer the question,
     and `unverified` means the model's answer did not survive the check. All three show the same
     sentence, so the client may ignore the field.
+  - **`retrieval_found` is how many sources retrieval offered**, and it is the field that makes the
+    two kinds of decline distinguishable, because `sources` is always empty on a decline - a decline
+    cites nothing, which is the point. `retrieval_found: 0` with `insufficient` means the corpus has
+    nothing on the subject; a positive number means it has material and the answer still could not be
+    built from it. (Before this field existed, every decline reported zero sources and the two cases
+    were indistinguishable from the client.)
+  - **A refusal is never dressed as an answer.** If the model writes that it could not find the
+    answer in the sources - even while citing one - the server turns that into `status: "declined"`,
+    `confidence: "limited"`, `sources: []`. The app will never receive a refusal inside a grounded
+    answer, and a grounded answer is never `confidence: "limited"` unless the server itself put a
+    "this needs a scholar" phrase in it.
 - A source is the same object the references endpoint returns (see section 10.1): `id`,
   `reference_ar`, `text`, `credit`, and for a hadith `collection`, `number`, `grade`,
   `attribution`, `explanation`. `text` must be rendered exactly as received. `credit` must be
@@ -1170,6 +1182,12 @@ a server (messages, gifts, friend requests, group activity, group reminders).
   context within 30 days and the stored answer came back without spending a model call.
   The server owns the system prompt: answers only from grounded Islamic sources, refuses to issue
   fatwas, and always says when a question needs a qualified scholar. The model key never reaches the app.
+- **The refusal to issue rulings is deliberate, and it is a product decision, not a bug.** The
+  prompt's fifth rule reads: «لا تصدر فتوى، ولا تحكم حكمًا شرعيًا على مسألة شخصية. اشرح ما هو معروف عند
+  أهل العلم، وانسب الأقوال لأصحابها بوصف عام، وقل بوضوح إن المسألة تحتاج سؤال عالم متخصص.» So a
+  question like "is my fast valid if I did X" gets an explanation of what is known and a direction to
+  a scholar, never a verdict. If that is not what he wants, it is a decision to change here, in one
+  string, and not a defect to hunt.
 - `POST /assistant/ask/stream` → `text/event-stream` of `{ "delta": "..." }` chunks, then `{ "done": true, "sources": [...] }`.
 - `GET /assistant/history?cursor=` → `200 { "items": [...], "next_cursor": null }`, the user's own past
   questions. Note the asymmetry while the assistant is unconfigured: `ask` answers

@@ -51,6 +51,12 @@ export interface AnswerPayload {
   credits: Credit[];
   confidence: "high" | "limited";
   decline_reason: "no_source" | "insufficient" | "unverified" | null;
+  /**
+   * How many sources retrieval offered. A decline with `retrieval_found: 0` means the corpus has
+   * nothing on the subject; a decline with a positive number means it does, and the answer still
+   * could not be built from it. Those are different problems and the app can show them differently.
+   */
+  retrieval_found: number;
   disclaimer_ar: string;
 }
 
@@ -75,9 +81,12 @@ export async function enforceAssistantDailyCap(env: any): Promise<void> {
   }
 }
 
-const HISTORY_TURNS = 6;
-const HISTORY_CHARS = 1500;
-const HISTORY_ANSWER_CHARS = 400;
+/** Long enough for a 700-token answer, short enough that a hang is not a hung screen. */
+const MODEL_TIMEOUT_MS = 12000;
+
+const HISTORY_TURNS = 4;
+const HISTORY_CHARS = 900;
+const HISTORY_ANSWER_CHARS = 240;
 const CACHE_TTL_DAYS = 30;
 
 interface Turn {
@@ -141,14 +150,17 @@ function creditsOf(sources: GroundingSource[]): Credit[] {
   return [...seen.values()];
 }
 
-function decline(reason: "no_source" | "insufficient" | "unverified"): AnswerPayload {
+function decline(reason: "no_source" | "insufficient" | "unverified", retrievalFound = 0): AnswerPayload {
   return {
     status: "declined",
     answer: reason === "no_source" ? DECLINE_NO_SOURCE : DECLINE_REPHRASE,
+    // Nothing is cited by a decline, which is the point: the app must not show a source next to a
+    // refusal. What retrieval found is reported separately, in `retrieval_found`.
     sources: [],
     credits: [],
     confidence: "limited",
     decline_reason: reason,
+    retrieval_found: retrievalFound,
     disclaimer_ar: DISCLAIMER,
   };
 }
@@ -175,6 +187,7 @@ async function readCache(env: any, key: string): Promise<AnswerPayload | null> {
     credits: creditsOf(sources),
     confidence: row.confidence === "limited" ? "limited" : "high",
     decline_reason: (row.decline_reason as AnswerPayload["decline_reason"]) ?? null,
+    retrieval_found: sources.length,
     disclaimer_ar: DISCLAIMER,
   };
 }
@@ -198,11 +211,24 @@ async function writeCache(env: any, key: string, result: AnswerPayload): Promise
 }
 
 /** The model gets the question, the recent conversation, and the retrieved sources. Nothing else. */
+/**
+ * How many sources the model is shown, and how much of each.
+ *
+ * The provider's per-minute input token allowance is small (it answered 429 with "input tokens per
+ * minute (ITPM)" and a limit in the thousands), and a prompt with twenty-four full hadith texts plus
+ * six turns of history is what tripped it. Eight sources with their text cut to a generous length is
+ * enough for the model to pick one and cite it, and it keeps a burst of questions inside the limit.
+ */
+const PROMPT_SOURCES = 8;
+const PROMPT_SOURCE_CHARS = 500;
+
 function candidateBlock(sources: GroundingSource[]): string {
   return sources
+    .slice(0, PROMPT_SOURCES)
     .map((source) => {
       const grade = source.type === "hadith" ? `، ${source.grade}` : "";
-      return `- ${source.id} (${source.reference_ar}${grade}): ${source.text}`;
+      const text = source.text.length > PROMPT_SOURCE_CHARS ? `${source.text.slice(0, PROMPT_SOURCE_CHARS)}…` : source.text;
+      return `- ${source.id} (${source.reference_ar}${grade}): ${text}`;
     })
     .join("\n");
 }
@@ -216,31 +242,83 @@ async function callModel(
   const baseUrl = env.GROQ_BASE_URL ?? "https://api.groq.com/openai/v1";
   if (!env.GROQ_API_KEY) throw new ApiError("assistant_unavailable", 503, MSG_NOT_CONFIGURED);
   const userContent = `السؤال: ${question}\n\nالمصادر المتاحة:\n${candidateBlock(candidates)}`;
-  const res = await fetch(`${baseUrl}/chat/completions`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      authorization: `Bearer ${env.GROQ_API_KEY}`,
-    },
-    body: JSON.stringify({
-      model: env.ASSISTANT_MODEL ?? "qwen/qwen3.8-27b",
-      temperature: 0.2,
-      max_tokens: 700,
-      messages: [
-        { role: "system", content: SYSTEM_PROMPT },
-        ...history.flatMap((t) => [
-          { role: "user", content: t.question },
-          { role: "assistant", content: t.answer },
-        ]),
-        { role: "user", content: userContent },
-      ],
-    }),
-  });
-  if (!res.ok) throw new ApiError("assistant_unavailable", 503, MSG_PROVIDER_DOWN);
-  const body = (await res.json()) as any;
-  const content = body?.choices?.[0]?.message?.content;
-  if (!content) throw new ApiError("assistant_unavailable", 503, MSG_PROVIDER_DOWN);
-  return parseModelJson(String(content));
+  const messages = [
+    { role: "system", content: SYSTEM_PROMPT },
+    ...history.flatMap((t) => [
+      { role: "user", content: t.question },
+      { role: "assistant", content: t.answer },
+    ]),
+    { role: "user", content: userContent },
+  ];
+
+  const attempt = async (model: string): Promise<Response> => {
+    // A request that never returns is a 503 the user reads as "the assistant is broken". Twelve
+    // seconds is long enough for this model and short enough to fail while somebody is still looking
+    // at the screen.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), MODEL_TIMEOUT_MS);
+    try {
+      return await fetch(`${baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${env.GROQ_API_KEY}`,
+        },
+        body: JSON.stringify({ model, temperature: 0.2, max_tokens: 700, messages }),
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  // Two tries, and the second is only for the failures worth retrying: a rate limit, a provider
+  // error, or a timeout. A bad request is not retried - it would fail the same way.
+  // No second model unless one is configured: a fallback that the provider does not serve for this
+  // account turns every failure into a second guaranteed failure, which is what happened when
+  // llama-3.3-70b-versatile answered model_not_found for this key.
+  const models = [env.ASSISTANT_MODEL ?? "qwen/qwen3.8-27b"];
+  if (env.ASSISTANT_MODEL_FALLBACK && env.ASSISTANT_MODEL_FALLBACK !== models[0]) {
+    models.push(env.ASSISTANT_MODEL_FALLBACK);
+  }
+  let lastFailure = "";
+  for (const model of models) {
+    for (let tries = 0; tries < 2; tries += 1) {
+      let res: Response;
+      try {
+        res = await attempt(model);
+      } catch (error) {
+        lastFailure = `timeout_or_network:${String((error as Error)?.name ?? error)}`;
+        console.warn(JSON.stringify({ event: "assistant_provider_failed", model, failure: lastFailure }));
+        continue;
+      }
+      if (res.ok) {
+        const body = (await res.json()) as any;
+        const content = body?.choices?.[0]?.message?.content;
+        if (!content) {
+          lastFailure = "empty_choices";
+          console.warn(JSON.stringify({ event: "assistant_provider_failed", model, failure: lastFailure }));
+          continue;
+        }
+        return parseModelJson(String(content));
+      }
+      // The provider's own words, kept for the log. This is the difference between "the provider is
+      // down" as a theory and the status and error code that actually came back.
+      const detail = (await res.text().catch(() => "")).slice(0, 300);
+      lastFailure = `http_${res.status}:${detail.replace(/\s+/g, " ")}`;
+      console.warn(JSON.stringify({ event: "assistant_provider_failed", model, failure: lastFailure }));
+      const retryable = res.status === 429 || res.status >= 500;
+      const modelRejected = res.status === 400 || res.status === 404;
+      if (modelRejected) break; // try the next model instead of the same bad request again
+      if (!retryable) break;
+      // A rate limit is a wait, not a failure. The provider tells us how long in its own header or
+      // in the message; either way the wait is capped so a request cannot hang the screen.
+      const retryAfter = Number(res.headers.get("retry-after") ?? "0");
+      const waitMs = Math.min(8000, retryAfter > 0 ? retryAfter * 1000 : 1500 * (tries + 1));
+      if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+    }
+  }
+  throw new ApiError("assistant_unavailable", 503, MSG_PROVIDER_DOWN, { last_failure: lastFailure });
 }
 
 /** Models wrap JSON in prose or fences often enough that this has to be forgiving about that. */
@@ -274,7 +352,7 @@ export async function answerQuestion(env: any, question: string, history: Turn[]
     );
   if (!candidates.length) {
     log("declined", "no_source");
-    return decline("no_source");
+    return decline("no_source", 0);
   }
 
   const raw = await callModel(env, question, history, candidates);
@@ -284,13 +362,13 @@ export async function answerQuestion(env: any, question: string, history: Turn[]
       JSON.stringify({ event: "assistant_answer_refused", reason: outcome.reason, detail: outcome.detail ?? null }),
     );
     log("declined", "unverified");
-    return decline("unverified");
+    return decline("unverified", candidates.length);
   }
   // The model had candidates and said none of them answer the question. That is a decline, but a
   // different one from "retrieval found nothing", and the difference is worth keeping in the log.
   if (!outcome.sources.length) {
     log("declined", "insufficient");
-    return decline("insufficient");
+    return decline("insufficient", candidates.length);
   }
 
   const limited = /عالم|لا أستطيع|الله أعلم|لست متأكد/.test(outcome.answer);
@@ -302,6 +380,7 @@ export async function answerQuestion(env: any, question: string, history: Turn[]
     credits: creditsOf(outcome.sources),
     confidence: limited ? "limited" : "high",
     decline_reason: null,
+    retrieval_found: candidates.length,
     disclaimer_ar: DISCLAIMER,
   };
 }
