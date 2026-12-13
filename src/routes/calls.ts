@@ -160,8 +160,18 @@ callRoutes.post("/calls", requireAuth, async (c) => {
     .run();
 
   const stored = await c.env.DB.prepare(`SELECT * FROM calls WHERE id = ?`).bind(id).first<CallRow>();
+  // The person being called needs to see who is calling, in the ringing screen, before any fetch.
+  const callerName = await c.env.DB.prepare(`SELECT display_name FROM users WHERE id = ?`)
+    .bind(user.id)
+    .first<{ display_name: string | null }>();
   const names = await peerNames(c.env, [stored!], user.id);
-  notify(c, c.env, [peer.user_id], "call.ringing", serializeCall(c, stored!, peer.user_id, null));
+  notify(
+    c,
+    c.env,
+    [peer.user_id],
+    "call.ringing",
+    serializeCall(c, stored!, peer.user_id, callerName?.display_name ?? null),
+  );
   return c.json(serializeCall(c, stored!, user.id, names.get(peer.user_id) ?? null), 201);
 });
 

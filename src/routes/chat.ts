@@ -508,7 +508,17 @@ chat.put("/messages/:id/reactions", requireAuth, async (c) => {
     .bind(message.id, user.id, body.emoji, nowIso())
     .run();
   const reactions = await reactionsFor(c.env, [message.id], user.id);
-  return c.json({ message_id: message.id, reactions: reactions.get(message.id) ?? [] });
+  const aggregate = reactions.get(message.id) ?? [];
+  // A tally that moved is worth a socket event: the other side is looking at the bubble, not the API.
+  const memberIds = await conversationMemberIds(c.env, message.conversation_id);
+  notify(
+    c,
+    c.env,
+    memberIds.filter((memberId) => memberId !== user.id),
+    "message.reaction",
+    { conversation_id: message.conversation_id, message_id: message.id, user_id: user.id, emoji: body.emoji, reactions: aggregate },
+  );
+  return c.json({ message_id: message.id, reactions: aggregate });
 });
 
 chat.delete("/messages/:id/reactions", requireAuth, async (c) => {
@@ -522,7 +532,16 @@ chat.delete("/messages/:id/reactions", requireAuth, async (c) => {
     .bind(message.id, user.id)
     .run();
   const reactions = await reactionsFor(c.env, [message.id], user.id);
-  return c.json({ message_id: message.id, reactions: reactions.get(message.id) ?? [] });
+  const aggregate = reactions.get(message.id) ?? [];
+  const memberIds = await conversationMemberIds(c.env, message.conversation_id);
+  notify(
+    c,
+    c.env,
+    memberIds.filter((memberId) => memberId !== user.id),
+    "message.reaction",
+    { conversation_id: message.conversation_id, message_id: message.id, user_id: user.id, emoji: null, reactions: aggregate },
+  );
+  return c.json({ message_id: message.id, reactions: aggregate });
 });
 
 chat.get("/conversations", requireAuth, async (c) => {
