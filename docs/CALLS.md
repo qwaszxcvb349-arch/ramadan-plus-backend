@@ -131,3 +131,27 @@ dress it up.
 
 When the call ends, the relay is closed: the sockets are closed by the server, not left waiting for a
 client that may never come back.
+
+### Implementing the relay on a phone
+
+Unambiguous, so a phone developer does not have to ask:
+
+1. Both phones are already in the call. One of them (either one) posts
+   `POST /v1/calls/{callId}/relay` with `{"reason": "ice_failed", "waited_ms": <ms its own ICE
+   waited>}`. It gets `200` with `relay_path`, or `409 relay_too_soon` if it asked too early. The
+   other phone is told by the socket event `call.relay` (`{call_id, conversation_id, by}`) and does
+   **not** post the request itself.
+2. Both phones open a WebSocket to
+   `wss://<worker>/v1/calls/{callId}/relay/ws?token=<that phone's own access token>`. Both get `101`.
+   The server refuses anyone who is not one of the two participants (`404`) and refuses a call that
+   is not `answered` or has not had the relay requested (`409`).
+3. What a phone sends: **binary frames** of its own encoded audio (for example 20 ms Opus frames from
+   its WebRTC stack), and nothing else. What it receives: the other phone's frames, byte for byte.
+   The server does not parse, reorder, acknowledge or store them. A phone that wants to send control
+   data can send a text frame; it is relayed the same way.
+4. A frame larger than 16 KB closes the socket (`1009`). One socket per participant: reconnecting
+   replaces the old one rather than opening a third.
+5. When either phone hangs up, the server closes both relay sockets and marks the call ended. A phone
+   should treat a closed relay socket as the call being over, not as a network error to retry.
+6. The relay carries the same end-to-end encryption the phones would use directly; the server sees
+   ciphertext and cannot decode it.

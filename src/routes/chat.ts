@@ -267,7 +267,9 @@ async function serializeMessage(
     expires_at: row.expires_at ?? null,
     state: row.state ?? "sent",
     created_at: row.created_at,
-    edited_at: row.edited_at,
+    edited_at: row.edited_at ?? null,
+    // A marker the client draws without having to compare two dates.
+    edited: !!row.edited_at,
     deleted_at: row.deleted_at,
     reactions: reactions?.get(row.id) ?? [],
   };
@@ -1340,6 +1342,88 @@ export async function purgeExpiredViewOnce(env: Env): Promise<{ expired: number;
   const grants = await env.DB.prepare(`DELETE FROM view_once_grants WHERE expires_at <= ?`).bind(now).run();
   return { expired, unsent, grants: grants.meta?.changes ?? 0 };
 }
+
+/**
+ * Edit a message. The sender only, within fifteen minutes, and only the words.
+ *
+ * An edit changes the text and nothing else: the quote it answers (`reply_to`) is immutable, because
+ * changing what a message replies to would rewrite the thread around it. Mentions are recomputed
+ * from the mentions the client sends, so the payload matches what the message now says, but an edit
+ * never sends a notification: nobody is pinged by a correction.
+ */
+export const EDIT_WINDOW_MS = 15 * 60 * 1000;
+
+chat.patch("/messages/:id", requireAuth, async (c) => {
+  const { user } = auth(c);
+  const row = await c.env.DB.prepare(`SELECT * FROM messages WHERE id = ?`).bind(c.req.param("id")).first<any>();
+  if (!row) throw errors.notFound();
+  await requireMember(c, row.conversation_id);
+  if (row.sender_id !== user.id) throw errors.forbidden("Only the sender can edit a message.");
+  if (row.deleted_at) throw errors.notFound();
+  if (row.expires_at && row.expires_at <= nowIso()) throw errors.notFound();
+  if (Date.now() - new Date(row.created_at).getTime() > EDIT_WINDOW_MS) {
+    throw errors.coded("edit_window_closed", 409, "A message can only be edited within fifteen minutes of sending.");
+  }
+  const body = await parseJson(
+    c,
+    z.object({
+      body: z.string().min(1).max(4000),
+      mentions: z.array(z.string().min(1).max(40)).max(50).optional(),
+    }),
+  );
+  const text = body.body.trim();
+  if (!text) throw errors.validation({ body: "An edit needs text." });
+
+  // Mentions are re-resolved against the members of the conversation, exactly as at send time, so an
+  // edit can never link to somebody who is not in the thread.
+  let mentions: string[] = [];
+  if (body.mentions && body.mentions.length > 0) {
+    const wanted = [...new Set(body.mentions)].slice(0, 20);
+    const placeholders = wanted.map(() => "?").join(",");
+    const members = await c.env.DB.prepare(
+      `SELECT user_id FROM conversation_members WHERE conversation_id = ? AND user_id IN (${placeholders})`,
+    )
+      .bind(row.conversation_id, ...wanted)
+      .all<{ user_id: string }>();
+    const allowed = new Set((members.results ?? []).map((member) => member.user_id));
+    mentions = wanted.filter((id) => allowed.has(id));
+  }
+
+  const now = nowIso();
+  await c.env.DB.batch([
+    c.env.DB.prepare(`UPDATE messages SET body = ?, edited_at = ? WHERE id = ? AND sender_id = ?`).bind(
+      text,
+      now,
+      row.id,
+      user.id,
+    ),
+    c.env.DB.prepare(`DELETE FROM message_mentions WHERE message_id = ?`).bind(row.id),
+    ...mentions.map((mentionedId) =>
+      c.env.DB.prepare(
+        `INSERT OR IGNORE INTO message_mentions (message_id, user_id, conversation_id, created_at) VALUES (?, ?, ?, ?)`,
+      ).bind(row.id, mentionedId, row.conversation_id, now),
+    ),
+  ]);
+
+  const stored = await c.env.DB.prepare(`${MESSAGE_SELECT} WHERE m.id = ?`).bind(row.id).first<any>();
+  const message = await serializeMessage(
+    c,
+    c.env,
+    stored,
+    undefined,
+    ...(await mentionContext(c, c.env, [stored])),
+    await messageExtras(c, c.env, [stored]),
+  );
+  const memberIds = await conversationMemberIds(c.env, row.conversation_id);
+  notify(
+    c,
+    c.env,
+    memberIds.filter((memberId) => memberId !== user.id),
+    "message.edited",
+    message,
+  );
+  return c.json(message);
+});
 
 chat.post("/conversations/:id/read", requireAuth, async (c) => {
   const { user, conversation } = await requireMember(c, c.req.param("id"));
