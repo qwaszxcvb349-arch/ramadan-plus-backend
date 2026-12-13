@@ -912,7 +912,8 @@ Published on its own as [docs/VIEW_ONCE.md](VIEW_ONCE.md), because this file is 
 some readers truncate it. Video becomes a media kind; a view-once item is openable exactly once per
 recipient account, is refused to the sender, expires unopened after 14 days, is never reachable
 through the normal media route, is quoted without its media, and produces an Opened receipt only when
-the opener has read receipts on. The full contract, including every refusal code, is in that file.
+the opener has read receipts on, and that receipt is a separate field from the server's own state: with receipts off the
+sender's row does not flip even though the bytes are gone. The full contract, including every refusal code, is in that file.
 
 ## 7. Points, levels, badges, certificates
 

@@ -51,11 +51,12 @@ Every message that carries the flag returns this object. It is `null` on every o
 "view_once": {
   "state": "unopened" | "opened" | "expired",
   "expires_at": "2026-12-27T10:00:00.000Z",
-  "opened_at": null,
-  "opened_by": [],
+  "receipt": null,
   "can_open": true
 }
 ```
+
+`receipt`, when it exists, is `{ "opened_at": "...", "opened_by": ["<user_id>", ...] }`.
 
 - `state` is the account's state, not the device's. Opening is recorded once for the recipient's
   account, and every device signed into that account sees `opened` from then on. This is the server
@@ -63,14 +64,20 @@ Every message that carries the flag returns this object. It is `null` on every o
   opened tells the account's other devices.
 - `expires_at` is 14 days after the message was sent. Unopened items expire; opened ones are already
   gone.
-- `opened_at` and `opened_by` are **only** filled for the sender of the message, and only for
-  recipients who have read receipts turned on (`user_settings.read_receipts = 1`). With receipts off
-  the opener leaves no trace the sender can read: `opened_at` stays null and the opener's id is
-  absent from `opened_by`, while the sender's own `state` still reads `opened` (the file is gone,
-  and the sender's client must not offer to fetch it). In a group, `opened_by` is the list the
-  Message Info screen shows; it names only the members who have receipts on.
+- **The receipt is separate from the state, and the sender only ever sees the receipt.** The state
+  is the server's own truth about the bytes: once an item is opened the bytes are gone and no route
+  will serve them, whatever the sender is told. The receipt is what the sender is allowed to know,
+  and it exists **only** for the sender, and **only** when the person who opened it has read
+  receipts turned on (`user_settings.read_receipts = 1`). With receipts off the sender is told
+  nothing: `receipt` is `null`, the opener's id appears nowhere, and the sender's `state` stays
+  `unopened` (or `expired` once the 14 days pass). The row does not flip. This matches the real
+  client: with read receipts off there is no Opened receipt at all, and the sender has nothing to
+  tap anyway because the sender can never open their own media.
+- In a group, `receipt.opened_by` is the list the Message Info screen shows, and it names only the
+  members who have receipts on. `receipt.opened_at` is the first such opening.
 - `can_open` is true only for a recipient of the message, while the state is `unopened` and before
-  `expires_at`. It is false for the sender, always, and false once opened or expired.
+  `expires_at`. It is false for the sender, always, and false once opened or expired. It is the
+  client's only instruction about whether to offer a tap.
 
 The sender's own copy: `can_open` is false and `GET /v1/media/{id}` refuses the file. The server
 keeps the bytes until the recipient opens the item or it expires, and serves them to nobody in the
@@ -148,9 +155,13 @@ When an item is opened, the members of the conversation other than the opener ar
 ```
 
 It is sent **only** if the opener has read receipts on. With receipts off the event is not sent at
-all, and the sender's next read of the message shows `state: "opened"` with `opened_at: null` and an
-empty `opened_by`: the file is gone, but who opened it, and when, is not disclosed. That is the same
-rule that already governs `message.read`.
+all, and the sender's next read of the message shows `receipt: null` and a `state` that never left
+`unopened`: the file is gone and cannot be fetched by anyone, but the sender is not told that it was
+opened, when, or by whom. That is the same rule that already governs `message.read`.
+
+The client draws the "View once photo, opened" label from the receipt, not from `state`, so a sender
+whose recipient keeps receipts off sees the row it saw before, while a second download is still
+refused. Nothing in the payload lets the sender recover what the receipt withholds.
 
 ## 6d.8 Expiry
 
