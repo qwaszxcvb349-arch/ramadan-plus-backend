@@ -699,6 +699,37 @@ Permissions enforced server-side, all covered by tests:
 4. A message can only be deleted by its sender.
 5. Group admins cannot read a direct conversation they are not part of.
 
+### GET /search/messages  (search across every conversation)
+
+`GET /search/messages?q=&limit=20&cursor=` → `{"items":[...],"next_cursor":null}`
+
+Searches the message text of every conversation the caller is a member of, in one call, which is
+the question somebody has when they remember a word and not which chat it was in. Same FTS5 index
+as the per-conversation search (`messages_fts` over `messages.body`, kept in step by triggers), so
+no index change was needed.
+
+Each item is a full `Message`, identical to the one the thread returns so one row model renders
+both, with two extra keys:
+
+```json
+{ "...Message fields": "...",
+  "conversation": { "id": "...", "type": "direct" | "group", "name": "مريم" | "مجموعة", "avatar_url": null },
+  "snippet": "نتكلم عن [الصبر] اليوم" }
+```
+
+- `q` is required to be at least 2 characters; shorter answers `{"items":[]}` rather than a 400.
+- `limit` defaults to 20, maximum 50.
+- `cursor` is `next_cursor` from the previous page; results are newest first by message time.
+- `conversation.name` is the group's name for a group and the other person's display name for a
+  direct chat.
+- `snippet` is the message body with the matched words in square brackets and an ellipsis where the
+  text was cut. It is `null` if the index cannot produce one.
+
+Membership is the filter, not a post-check: the query joins `conversation_members` for the caller,
+so a conversation they left, were removed from, or were never in is not searched and cannot appear.
+A message past its group's disappearing timer is not a hit, and a deleted message is not a hit.
+Rate limited to 20 a minute per person.
+
 ### Media
 
 - `POST /media` — `multipart/form-data` with `file`, plus `kind=image|voice|sticker`, and

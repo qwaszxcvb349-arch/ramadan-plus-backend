@@ -619,3 +619,107 @@ describe("the caller's rights on the conversation payload", () => {
     expect(directRow.group_permissions).toBe(null);
   });
 });
+
+describe("search across every conversation", () => {
+  it("finds a word in two conversations, names each one, and never returns a conversation I am not in", async () => {
+    const a = await newUser("أحمد");
+    const b = await newUser("مريم");
+    const c = await newUser("يوسف");
+    const stranger = await newUser("غريب");
+
+    // The group befriends a with b and c on the way; the direct chat is opened explicitly so the
+    // friendship is not requested twice.
+    const group = await makeGroup(a, [b, c]);
+    const directRes = await api("/conversations/direct", { method: "POST", token: a.token, body: { user_id: b.id } });
+    const direct = { conversationId: directRes.body.id as string };
+
+    await api(`/conversations/${direct.conversationId}/messages`, {
+      token: a.token,
+      body: { client_id: "search-1", type: "text", body: "نتكلم عن الصبر اليوم" },
+    });
+    await api(`/conversations/${group.conversationId}/messages`, {
+      token: b.token,
+      body: { client_id: "search-2", type: "text", body: "الصبر مفتاح الفرج" },
+    });
+    // A third conversation the caller is not in, with the same word.
+    const otherGroup = await makeGroup(c, [b]);
+    await api(`/conversations/${otherGroup.conversationId}/messages`, {
+      token: b.token,
+      body: { client_id: "search-3", type: "text", body: "الصبر في مجموعة أخرى" },
+    });
+
+    const hits = await api(`/search/messages?q=${encodeURIComponent("الصبر")}`, { token: a.token });
+    expect(hits.status).toBe(200);
+    expect(hits.body.items.length).toBe(2);
+    const conversations = hits.body.items.map((i: any) => i.conversation.id).sort();
+    expect(conversations).toEqual([direct.conversationId, group.conversationId].sort());
+    for (const item of hits.body.items) {
+      expect(item.snippet).toContain("[الصبر]");
+      expect(item.conversation.type).toBe(item.conversation.id === direct.conversationId ? "direct" : "group");
+      expect(typeof item.conversation.name).toBe("string");
+      expect(item.sender.user_id).toBeTruthy();
+    }
+    // The group hit names the group, the direct hit names the other person.
+    const groupHit = hits.body.items.find((i: any) => i.conversation.id === group.conversationId);
+    expect(groupHit.conversation.name).toBe("مجموعة");
+    const directHit = hits.body.items.find((i: any) => i.conversation.id === direct.conversationId);
+    expect(directHit.conversation.name).toBe("مريم");
+
+    // A word nobody wrote returns nothing, and so does a single letter.
+    const none = await api(`/search/messages?q=${encodeURIComponent("زبرجد")}`, { token: a.token });
+    expect(none.body.items).toEqual([]);
+    const tooShort = await api("/search/messages?q=ا", { token: a.token });
+    expect(tooShort.body.items).toEqual([]);
+
+    // A person in neither group gets nothing at all, even though the word is in both.
+    const fromOutside = await api(`/search/messages?q=${encodeURIComponent("الصبر")}`, { token: stranger.token });
+    expect(fromOutside.body.items).toEqual([]);
+
+    // After being removed from a group, its history stops being a hit for that person.
+    await api(`/groups/${group.groupId}/members/${b.id}`, { method: "DELETE", token: a.token });
+    const afterKick = await api(`/search/messages?q=${encodeURIComponent("الصبر")}`, { token: b.token });
+    expect(afterKick.body.items.map((i: any) => i.conversation.id)).not.toContain(group.conversationId);
+    // The other group is one b is still in, so that hit stays.
+    expect(afterKick.body.items.map((i: any) => i.conversation.id)).toContain(otherGroup.conversationId);
+  });
+
+  it("does not return an expired message", async () => {
+    const a = await newUser("أ");
+    const b = await newUser("ب");
+    const { groupId, conversationId } = await makeGroup(a, [b]);
+    await api(`/groups/${groupId}`, { method: "PATCH", token: a.token, body: { disappearing_seconds: 86400 } });
+    const sent = await api(`/conversations/${conversationId}/messages`, {
+      token: a.token,
+      body: { client_id: "search-expire-1", type: "text", body: "كلمة تختفي" },
+    });
+    const before = await api(`/search/messages?q=${encodeURIComponent("تختفي")}`, { token: b.token });
+    expect(before.body.items.length).toBe(1);
+    await env.DB.prepare(`UPDATE messages SET expires_at = ? WHERE id = ?`)
+      .bind("2020-01-01T00:00:00.000Z", sent.body.id)
+      .run();
+    const after = await api(`/search/messages?q=${encodeURIComponent("تختفي")}`, { token: b.token });
+    expect(after.body.items).toEqual([]);
+  });
+
+  it("pages with a cursor", async () => {
+    const a = await newUser("أ");
+    const b = await newUser("ب");
+    const { conversationId } = await befriend(a, b);
+    for (let i = 0; i < 5; i += 1) {
+      await api(`/conversations/${conversationId}/messages`, {
+        token: a.token,
+        body: { client_id: `search-page-${i}`, type: "text", body: `تکرار ${i} الكلمة` },
+      });
+    }
+    const first = await api(`/search/messages?q=${encodeURIComponent("الكلمة")}&limit=2`, { token: a.token });
+    expect(first.body.items.length).toBe(2);
+    expect(first.body.next_cursor).toBeTruthy();
+    const second = await api(
+      `/search/messages?q=${encodeURIComponent("الكلمة")}&limit=2&cursor=${encodeURIComponent(first.body.next_cursor)}`,
+      { token: a.token },
+    );
+    expect(second.body.items.length).toBe(2);
+    const firstIds = first.body.items.map((i: any) => i.id);
+    for (const item of second.body.items) expect(firstIds).not.toContain(item.id);
+  });
+});

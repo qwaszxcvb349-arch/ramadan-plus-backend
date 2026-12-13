@@ -705,6 +705,94 @@ chat.delete("/conversations/:id/pins/:messageId", requireAuth, async (c) => {
   return c.body(null, 204);
 });
 
+/**
+ * Search every conversation this person is in, in one call.
+ *
+ * The per-conversation search answers "where in this thread"; this answers "which thread", which is
+ * the question somebody actually has when they remember a word and not where they read it. The
+ * index is the same one: messages_fts, FTS5 over messages.body, kept in step by triggers. Nothing
+ * new had to be indexed.
+ *
+ * Membership is the filter, not a post-check: the join to conversation_members is what keeps a
+ * conversation the caller left, or was removed from, out of the results. An expired message is not
+ * a hit, for the same reason it is not in the thread.
+ */
+chat.get("/search/messages", requireAuth, async (c) => {
+  const { user } = auth(c);
+  await enforceRateLimit(c.env, "message-search", user.id, 20, 60);
+  const q = (c.req.query("q") ?? "").trim();
+  const limit = Math.min(Number(c.req.query("limit") ?? 20) || 20, 50);
+  if (q.length < 2) return c.json({ items: [], next_cursor: null });
+  const cursor = decodeCursor(c.req.query("cursor"));
+  const before = cursor?.at ?? null;
+  const beforeId = cursor?.id ?? null;
+
+  const rows = await c.env.DB.prepare(
+    `SELECT m.*, u.display_name, u.avatar_media_id, md.kind AS media_kind, md.mime_type AS media_mime,
+            snippet(messages_fts, 0, '[', ']', '…', 12) AS snippet
+       FROM messages_fts f
+       JOIN messages m ON m.rowid = f.rowid
+       JOIN conversation_members cm ON cm.conversation_id = m.conversation_id AND cm.user_id = ?1
+       LEFT JOIN users u ON u.id = m.sender_id
+       LEFT JOIN media md ON md.id = m.media_id
+      WHERE f.body MATCH ?2
+        AND m.deleted_at IS NULL
+        AND (m.expires_at IS NULL OR m.expires_at > ?3)
+        AND (?4 IS NULL OR m.created_at < ?4 OR (m.created_at = ?4 AND m.id < ?5))
+      ORDER BY m.created_at DESC, m.id DESC
+      LIMIT ?6`,
+  )
+    .bind(user.id, q, nowIso(), before, beforeId, limit + 1)
+    .all<any>();
+  const page = (rows.results ?? []).slice(0, limit);
+
+  // One query for every conversation on the page, so a hit can say where it came from without a
+  // query per hit.
+  const conversationIds = [...new Set(page.map((row: any) => row.conversation_id))];
+  const conversations = new Map<string, any>();
+  if (conversationIds.length > 0) {
+    const placeholders = conversationIds.map(() => "?").join(",");
+    const found = await c.env.DB.prepare(
+      `SELECT c.id, c.type, c.group_id, g.name AS group_name, g.avatar_media_id AS group_avatar
+         FROM conversations c LEFT JOIN groups g ON g.id = c.group_id
+        WHERE c.id IN (${placeholders})`,
+    )
+      .bind(...conversationIds)
+      .all<any>();
+    for (const row of found.results ?? []) conversations.set(row.id, row);
+  }
+
+  const mentions = await mentionsFor(c.env, page.map((row: any) => row.id));
+  const mentionUsers = await loadMentionUsers(c, c.env, mentions);
+  const items = [];
+  for (const row of page) {
+    const conversation = conversations.get(row.conversation_id);
+    let name: string | null = conversation?.group_name ?? null;
+    if (conversation?.type === "direct") {
+      const peer = await directPeer(c, row.conversation_id, user.id);
+      name = peer?.display_name ?? null;
+    }
+    items.push({
+      // The same Message object the thread returns, so one row model renders both.
+      ...(await serializeMessage(c, c.env, row, undefined, mentions, mentionUsers)),
+      // Where it was found, and the matched words with [] around them.
+      conversation: {
+        id: row.conversation_id,
+        type: conversation?.type ?? "direct",
+        name,
+        avatar_url: mediaUrl(c, conversation?.group_avatar ?? null),
+      },
+      snippet: row.snippet ?? null,
+    });
+  }
+  const hasMore = (rows.results ?? []).length > limit;
+  const last = items[items.length - 1];
+  return c.json({
+    items,
+    next_cursor: hasMore && last ? encodeCursor({ at: last.created_at, id: last.id }) : null,
+  });
+});
+
 chat.get("/conversations/:id/search", requireAuth, async (c) => {
   const { conversation } = await requireMember(c, c.req.param("id"));
   const q = (c.req.query("q") ?? "").trim();
