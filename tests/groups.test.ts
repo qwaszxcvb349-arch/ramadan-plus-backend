@@ -1,3 +1,4 @@
+import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { api, befriend, newUser } from "./helpers";
 
@@ -168,5 +169,120 @@ describe("resetting the invite code", () => {
     const stranger = await newUser("غريب");
     const byStranger = await api(`/groups/${groupId}/invites/reset`, { method: "POST", token: stranger.token, body: {} });
     expect(byStranger.status).toBe(404);
+  });
+});
+
+describe("admin permissions", () => {
+  async function groupWithAdmin(permissions?: Record<string, boolean>) {
+    const owner = await newUser("مالك");
+    const admin = await newUser("مشرف");
+    const member = await newUser("عضو");
+    const groupId = await makeGroup(owner.token, "مجموعة الصلاحيات");
+    for (const person of [admin, member]) {
+      await befriend(owner, person);
+      const invite = await api(`/groups/${groupId}/invites`, { token: owner.token, body: { user_ids: [person.id] } });
+      await api(`/groups/invites/${invite.body.created[0]}/accept`, { method: "POST", token: person.token, body: {} });
+    }
+    const promoted = await api(`/groups/${groupId}/members/${admin.id}`, {
+      method: "PATCH",
+      token: owner.token,
+      body: permissions ? { role: "admin", permissions } : { role: "admin" },
+    });
+    expect(promoted.status).toBe(200);
+    const view = await api(`/groups/${groupId}`, { token: owner.token });
+    return { owner, admin, member, groupId, conversationId: view.body.conversation_id as string, promoted };
+  }
+
+  it("grants all four rights on a plain promotion, and reports them back", async () => {
+    const { promoted, admin, groupId } = await groupWithAdmin();
+    expect(promoted.body.permissions).toEqual({
+      can_send_messages: true,
+      can_edit_info: true,
+      can_add_members: true,
+      can_invite_by_link: true,
+    });
+    const view = await api(`/groups/${groupId}`, { token: admin.token });
+    expect(view.body.my_role).toBe("admin");
+    expect(view.body.my_permissions.can_send_messages).toBe(true);
+  });
+
+  it("stops an admin without the send right from posting, while members keep posting", async () => {
+    const { admin, member, conversationId } = await groupWithAdmin({ can_send_messages: false });
+    const byAdmin = await api(`/conversations/${conversationId}/messages`, {
+      token: admin.token,
+      body: { client_id: "perm-send-admin-1", type: "text", body: "من المشرف" },
+    });
+    expect(byAdmin.status).toBe(403);
+    const byMember = await api(`/conversations/${conversationId}/messages`, {
+      token: member.token,
+      body: { client_id: "perm-send-member-1", type: "text", body: "من العضو" },
+    });
+    expect(byMember.status).toBe(201);
+    // Reading is unaffected: the right is about sending, not about membership.
+    const read = await api(`/conversations/${conversationId}/messages`, { token: admin.token });
+    expect(read.status).toBe(200);
+  });
+
+  it("gates editing the group info on can_edit_info", async () => {
+    const { admin, groupId } = await groupWithAdmin({ can_edit_info: false });
+    const refused = await api(`/groups/${groupId}`, { method: "PATCH", token: admin.token, body: { name: "اسم جديد" } });
+    expect(refused.status).toBe(403);
+    const owner = await api(`/groups/${groupId}`, { method: "PATCH", token: (await newUser("مالك آخر")).token, body: { name: "x" } });
+    expect(owner.status).toBe(404); // a stranger, not a member
+  });
+
+  it("lets an admin with can_edit_info rename the group", async () => {
+    const { admin, groupId } = await groupWithAdmin({ can_edit_info: true });
+    const renamed = await api(`/groups/${groupId}`, { method: "PATCH", token: admin.token, body: { name: "اسم من المشرف" } });
+    expect(renamed.status).toBe(200);
+    expect(renamed.body.name).toBe("اسم من المشرف");
+  });
+
+  it("gates inviting and the invite link on their own rights", async () => {
+    const { owner, admin, groupId } = await groupWithAdmin({ can_add_members: false, can_invite_by_link: false });
+    const stranger = await newUser("غريب");
+    const invite = await api(`/groups/${groupId}/invites`, { token: admin.token, body: { user_ids: [stranger.id] } });
+    expect(invite.status).toBe(403);
+    const reset = await api(`/groups/${groupId}/invites/reset`, { method: "POST", token: admin.token, body: {} });
+    expect(reset.status).toBe(403);
+    // The owner is never limited by an admin's rights.
+    const ownerReset = await api(`/groups/${groupId}/invites/reset`, { method: "POST", token: owner.token, body: {} });
+    expect(ownerReset.status).toBe(200);
+  });
+
+  it("takes the rights away on demotion, and a fresh promotion starts from all four", async () => {
+    const { owner, admin, groupId } = await groupWithAdmin({ can_send_messages: false, can_edit_info: false });
+    const demoted = await api(`/groups/${groupId}/members/${admin.id}`, {
+      method: "PATCH",
+      token: owner.token,
+      body: { role: "member" },
+    });
+    expect(demoted.status).toBe(200);
+    expect(demoted.body.permissions).toBe(null);
+    const rows = await env.DB.prepare(`SELECT 1 AS ok FROM group_admin_rights WHERE group_id = ? AND user_id = ?`)
+      .bind(groupId, admin.id)
+      .all();
+    expect(rows.results.length).toBe(0);
+    const again = await api(`/groups/${groupId}/members/${admin.id}`, {
+      method: "PATCH",
+      token: owner.token,
+      body: { role: "admin" },
+    });
+    expect(again.body.permissions.can_send_messages).toBe(true);
+  });
+
+  it("lists permissions on the member picker, for admins only", async () => {
+    const { admin, member, groupId } = await groupWithAdmin({ can_add_members: false });
+    const list = await api(`/groups/${groupId}/members`, { token: admin.token });
+    expect(list.status).toBe(200);
+    const adminRow = list.body.items.find((m: any) => m.user_id === admin.id);
+    const memberRow = list.body.items.find((m: any) => m.user_id === member.id);
+    expect(adminRow.permissions).toEqual({
+      can_send_messages: true,
+      can_edit_info: true,
+      can_add_members: false,
+      can_invite_by_link: true,
+    });
+    expect(memberRow.permissions).toBe(null);
   });
 });

@@ -32,6 +32,8 @@ async function groupView(c: Context<App>, groupId: string, userId: string) {
     avatar_url: mediaUrl(c, group.avatar_media_id),
     owner_id: group.owner_id,
     my_role: membership.role,
+    // What the caller may actually do here, so the client does not have to guess from the role.
+    my_permissions: (await groupRights(c.env, groupId, userId))?.rights ?? { ...NO_RIGHTS },
     member_count: count?.n ?? 0,
     join_code: group.join_code,
     conversation_id: conversation?.id ?? null,
@@ -48,6 +50,69 @@ async function requireRole(c: Context<App>, groupId: string, roles: string[]) {
   if (!membership) throw errors.notFound();
   if (!roles.includes(membership.role)) throw errors.forbidden("You do not have permission in this group.");
   return { user, role: membership.role };
+}
+
+/** The four things an admin can be given. The owner always has all of them. */
+export const GROUP_RIGHTS = ["can_send_messages", "can_edit_info", "can_add_members", "can_invite_by_link"] as const;
+export type GroupRight = (typeof GROUP_RIGHTS)[number];
+export type GroupRights = Record<GroupRight, boolean>;
+
+const ALL_RIGHTS: GroupRights = {
+  can_send_messages: true,
+  can_edit_info: true,
+  can_add_members: true,
+  can_invite_by_link: true,
+};
+
+const NO_RIGHTS: GroupRights = {
+  can_send_messages: false,
+  can_edit_info: false,
+  can_add_members: false,
+  can_invite_by_link: false,
+};
+
+/** What this person may do in this group, as it is stored right now. */
+export async function groupRights(
+  env: Env,
+  groupId: string,
+  userId: string,
+): Promise<{ role: "owner" | "admin" | "member"; rights: GroupRights } | null> {
+  const row = await env.DB.prepare(
+    `SELECT gm.role, r.can_send_messages, r.can_edit_info, r.can_add_members, r.can_invite_by_link
+       FROM group_members gm
+       LEFT JOIN group_admin_rights r ON r.group_id = gm.group_id AND r.user_id = gm.user_id
+      WHERE gm.group_id = ? AND gm.user_id = ?`,
+  )
+    .bind(groupId, userId)
+    .first<any>();
+  if (!row) return null;
+  const role = row.role as "owner" | "admin" | "member";
+  if (role === "owner") return { role, rights: { ...ALL_RIGHTS } };
+  if (role !== "admin") return { role, rights: { ...NO_RIGHTS } };
+  return {
+    role,
+    rights: {
+      can_send_messages: row.can_send_messages === 1,
+      can_edit_info: row.can_edit_info === 1,
+      can_add_members: row.can_add_members === 1,
+      can_invite_by_link: row.can_invite_by_link === 1,
+    },
+  };
+}
+
+/**
+ * One capability, checked against the stored rights. The owner passes, an admin passes only with
+ * the right, a plain member never does, and a stranger gets 404 rather than a hint that the group
+ * exists.
+ */
+async function requireCapability(c: Context<App>, groupId: string, right: GroupRight) {
+  const { user } = auth(c);
+  const found = await groupRights(c.env, groupId, user.id);
+  if (!found) throw errors.notFound();
+  if (found.role === "owner") return { user, role: found.role, rights: found.rights };
+  if (found.role === "admin" && found.rights[right]) return { user, role: found.role, rights: found.rights };
+  if (found.role === "admin") throw errors.forbidden("This admin does not have that permission in this group.");
+  throw errors.forbidden("You do not have permission in this group.");
 }
 
 /** Adding a member touches both the group roster and its conversation in one batch. */
@@ -175,7 +240,7 @@ groupRoutes.get("/groups/:id", requireAuth, async (c) => {
 
 groupRoutes.patch("/groups/:id", requireAuth, async (c) => {
   const groupId = c.req.param("id");
-  await requireRole(c, groupId, ["owner", "admin"]);
+  await requireCapability(c, groupId, "can_edit_info");
   const body = await parseJson(
     c,
     z.object({
@@ -230,7 +295,12 @@ groupRoutes.post("/groups/join", requireAuth, async (c) => {
 
 groupRoutes.post("/groups/:id/invites", requireAuth, async (c) => {
   const groupId = c.req.param("id");
-  const { user } = await requireRole(c, groupId, ["owner", "admin", "member"]);
+  const { user, role } = await requireRole(c, groupId, ["owner", "admin", "member"]);
+  // Members could already invite before this table existed and still can; the right governs admins.
+  if (role === "admin") {
+    const found = await groupRights(c.env, groupId, user.id);
+    if (!found?.rights.can_add_members) throw errors.forbidden("This admin does not have that permission in this group.");
+  }
   const body = await parseJson(c, z.object({ user_ids: z.array(z.string().max(40)).min(1).max(50) }));
   // Validate every target before creating any invite, so a request either invites
   // everyone it named or refuses with a reason. Silently skipping a target and
@@ -294,7 +364,7 @@ groupRoutes.post("/groups/invites/:inviteId/accept", requireAuth, async (c) => {
  */
 groupRoutes.post("/groups/:id/invites/reset", requireAuth, async (c) => {
   const groupId = c.req.param("id");
-  await requireRole(c, groupId, ["owner", "admin"]);
+  await requireCapability(c, groupId, "can_invite_by_link");
   const joinCode = newCode(6);
   const now = nowIso();
   const result = await c.env.DB.prepare(`UPDATE groups SET join_code = ?, updated_at = ? WHERE id = ?`)
@@ -312,9 +382,13 @@ groupRoutes.get("/groups/:id/members", requireAuth, async (c) => {
     .first();
   if (!mine) throw errors.notFound();
   const rows = await c.env.DB.prepare(
-    `SELECT gm.user_id, gm.role, gm.joined_at, u.display_name, u.avatar_media_id, COALESCE(pa.balance, 0) AS points
-       FROM group_members gm JOIN users u ON u.id = gm.user_id
+    `SELECT gm.user_id, gm.role, gm.joined_at, u.display_name, u.avatar_media_id,
+            COALESCE(pa.balance, 0) AS points,
+            r.can_send_messages, r.can_edit_info, r.can_add_members, r.can_invite_by_link
+       FROM group_members gm
+       JOIN users u ON u.id = gm.user_id
        LEFT JOIN point_accounts pa ON pa.user_id = gm.user_id
+       LEFT JOIN group_admin_rights r ON r.group_id = gm.group_id AND r.user_id = gm.user_id
       WHERE gm.group_id = ? ORDER BY gm.joined_at ASC LIMIT 200`,
   )
     .bind(groupId)
@@ -325,6 +399,16 @@ groupRoutes.get("/groups/:id/members", requireAuth, async (c) => {
       display_name: r.display_name,
       avatar_url: mediaUrl(c, r.avatar_media_id),
       role: r.role,
+      // Only admins carry rights; the owner has all of them implicitly and a member has none.
+      permissions:
+        r.role === "admin"
+          ? {
+              can_send_messages: r.can_send_messages !== 0,
+              can_edit_info: r.can_edit_info !== 0,
+              can_add_members: r.can_add_members !== 0,
+              can_invite_by_link: r.can_invite_by_link !== 0,
+            }
+          : null,
       joined_at: r.joined_at,
       points: r.points,
     })),
@@ -336,13 +420,70 @@ groupRoutes.patch("/groups/:id/members/:userId", requireAuth, async (c) => {
   const groupId = c.req.param("id");
   const { user } = await requireRole(c, groupId, ["owner"]);
   const targetId = c.req.param("userId");
-  const body = await parseJson(c, z.object({ role: z.enum(["admin", "member"]) }));
+  const body = await parseJson(
+    c,
+    z.object({
+      role: z.enum(["admin", "member"]),
+      // Only read when promoting. Every right omitted keeps the value it had, and a first promotion
+      // with no permissions at all grants all four, which is what an admin could do before rights
+      // existed. An explicit false takes the right away.
+      permissions: z
+        .object({
+          can_send_messages: z.boolean().optional(),
+          can_edit_info: z.boolean().optional(),
+          can_add_members: z.boolean().optional(),
+          can_invite_by_link: z.boolean().optional(),
+        })
+        .optional(),
+    }),
+  );
   if (targetId === user.id) throw errors.validation({ role: "You cannot change your own role." });
-  const result = await c.env.DB.prepare(`UPDATE group_members SET role = ? WHERE group_id = ? AND user_id = ?`)
-    .bind(body.role, groupId, targetId)
-    .run();
-  if ((result.meta?.changes ?? 0) === 0) throw errors.notFound();
-  return c.json({ user_id: targetId, role: body.role });
+  const current = await c.env.DB.prepare(`SELECT role FROM group_members WHERE group_id = ? AND user_id = ?`)
+    .bind(groupId, targetId)
+    .first<{ role: string }>();
+  if (!current) throw errors.notFound();
+
+  const now = nowIso();
+  const statements = [
+    c.env.DB.prepare(`UPDATE group_members SET role = ? WHERE group_id = ? AND user_id = ?`).bind(
+      body.role,
+      groupId,
+      targetId,
+    ),
+  ];
+  if (body.role === "admin") {
+    const existing = await c.env.DB.prepare(
+      `SELECT can_send_messages, can_edit_info, can_add_members, can_invite_by_link
+         FROM group_admin_rights WHERE group_id = ? AND user_id = ?`,
+    )
+      .bind(groupId, targetId)
+      .first<any>();
+    const wanted = body.permissions ?? {};
+    const value = (key: GroupRight): number => {
+      if (typeof wanted[key] === "boolean") return wanted[key] ? 1 : 0;
+      if (existing) return existing[key] === 1 ? 1 : 0;
+      return 1;
+    };
+    statements.push(
+      c.env.DB.prepare(
+        `INSERT INTO group_admin_rights
+           (group_id, user_id, can_send_messages, can_edit_info, can_add_members, can_invite_by_link, granted_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(group_id, user_id) DO UPDATE SET
+           can_send_messages = excluded.can_send_messages, can_edit_info = excluded.can_edit_info,
+           can_add_members = excluded.can_add_members, can_invite_by_link = excluded.can_invite_by_link`,
+      ).bind(groupId, targetId, value("can_send_messages"), value("can_edit_info"), value("can_add_members"), value("can_invite_by_link"), now),
+    );
+  } else {
+    // Demoting takes the rights with it. A row left behind would be a set of powers waiting for the
+    // next promotion to come back unnoticed.
+    statements.push(
+      c.env.DB.prepare(`DELETE FROM group_admin_rights WHERE group_id = ? AND user_id = ?`).bind(groupId, targetId),
+    );
+  }
+  await c.env.DB.batch(statements);
+  const found = await groupRights(c.env, groupId, targetId);
+  return c.json({ user_id: targetId, role: body.role, permissions: body.role === "admin" ? found?.rights ?? null : null });
 });
 
 groupRoutes.delete("/groups/:id/members/:userId", requireAuth, async (c) => {

@@ -156,6 +156,18 @@ CREATE TABLE IF NOT EXISTS group_members (
   joined_at TEXT NOT NULL,
   PRIMARY KEY (group_id, user_id)
 );
+-- Per-admin rights. The owner is never listed and can do everything; a row exists only for an
+-- admin, and demoting deletes it. See migrations/0018_group_admin_rights.sql.
+CREATE TABLE IF NOT EXISTS group_admin_rights (
+  group_id           TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+  user_id            TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  can_send_messages  INTEGER NOT NULL DEFAULT 1,
+  can_edit_info      INTEGER NOT NULL DEFAULT 1,
+  can_add_members    INTEGER NOT NULL DEFAULT 1,
+  can_invite_by_link INTEGER NOT NULL DEFAULT 1,
+  granted_at         TEXT NOT NULL,
+  PRIMARY KEY (group_id, user_id)
+);
 CREATE INDEX IF NOT EXISTS ix_group_members_user ON group_members(user_id);
 
 CREATE TABLE IF NOT EXISTS group_invites (

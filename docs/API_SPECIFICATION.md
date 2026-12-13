@@ -420,8 +420,30 @@ and a `Retry-After: 2` header, never a `500`. Proven at 800 and 1,200 simultaneo
   accepted friends."), `409 conflict` when a target is already a member ("That person is
   already in the group.") or already has a pending invite ("That person already has a pending
   invite."). Never treat a `201` with an empty `created` as "invited".
-- `GET /groups/{group_id}/members?cursor=` → members with `role`, `joined_at`, `points`.
-- `PATCH /groups/{group_id}/members/{user_id}` `{ "role": "admin"|"member" }` → owner only.
+- `GET /groups/{group_id}/members?cursor=` → members with `role`, `joined_at`, `points`, and
+  `permissions`: an object for an `admin`, `null` for the owner and for a plain member.
+- `PATCH /groups/{group_id}/members/{user_id}` `{ "role": "admin"|"member", "permissions"?: {...} }` → owner only.
+  `permissions` is only read when promoting, and answers
+  `{ "user_id", "role", "permissions": { ... } | null }`.
+- `GET /groups/{group_id}` also carries `my_permissions`: the four booleans for the caller, so a
+  client does not have to infer what it may do from `my_role`.
+
+### Admin permissions
+
+Four rights, stored per admin in `group_admin_rights`. The owner is never listed and always has all
+four. A right left out of a promotion keeps its previous value, and a first promotion with no
+`permissions` at all grants all four, which is exactly what an admin could do before this existed.
+Demoting to `member` deletes the rights row, so a later promotion starts clean.
+
+| Right | Default | What it gates, and the answer without it |
+| --- | --- | --- |
+| `can_send_messages` | `true` | `POST /conversations/{id}/messages` in the group conversation: `403 forbidden` ("This admin does not have the send-messages permission in this group."). Reading, reacting and receipts are unaffected. Plain members are not affected by this right at all. |
+| `can_edit_info` | `true` | `PATCH /groups/{id}` (name, description, avatar): `403 forbidden` ("This admin does not have that permission in this group."). |
+| `can_add_members` | `true` | `POST /groups/{id}/invites`: `403`. Plain members may still invite, as before. |
+| `can_invite_by_link` | `true` | `POST /groups/{id}/invites/reset`: `403`. |
+
+The owner passes every check. A plain member is refused on the admin-only routes with `403`, and a
+non-member gets `404` from all of them, so the routes never confirm that a group exists.
 - `DELETE /groups/{group_id}/members/{user_id}` → kick (admin; admins cannot kick the owner).
 - `POST /groups/{group_id}/leave` → `204` (owner must transfer ownership or delete first).
 - `DELETE /groups/{group_id}` → owner only, `204`.

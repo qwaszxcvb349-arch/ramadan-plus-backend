@@ -500,6 +500,21 @@ chat.post("/conversations/:id/messages", requireAuth, async (c) => {
     }),
   );
 
+  // An admin without the send right cannot post here. Plain members are unaffected: this right is
+  // about admins, which is the only thing the group settings screen offers.
+  if (conversation.type === "group" && conversation.group_id) {
+    const found = await c.env.DB.prepare(
+      `SELECT gm.role, r.can_send_messages
+         FROM group_members gm
+         LEFT JOIN group_admin_rights r ON r.group_id = gm.group_id AND r.user_id = gm.user_id
+        WHERE gm.group_id = ? AND gm.user_id = ?`,
+    )
+      .bind(conversation.group_id, user.id)
+      .first<{ role: string; can_send_messages: number | null }>();
+    if (found?.role === "admin" && found.can_send_messages === 0) {
+      throw errors.forbidden("This admin does not have the send-messages permission in this group.");
+    }
+  }
   if (conversation.type === "direct") {
     const peer = await c.env.DB.prepare(`SELECT user_id FROM conversation_members WHERE conversation_id = ? AND user_id != ?`)
       .bind(conversation.id, user.id)
