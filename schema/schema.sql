@@ -343,6 +343,9 @@ CREATE TABLE IF NOT EXISTS messages (
   media_id            TEXT REFERENCES media(id) ON DELETE SET NULL,
   metadata            TEXT,
   reply_to_message_id TEXT,
+  -- JSON array of the user ids this message mentions, or NULL. Ids, not names, so a rename does
+  -- not break a mention. See migrations/0017_message_mentions.sql.
+  mentions            TEXT,
   client_id           TEXT NOT NULL,
   created_at          TEXT NOT NULL,
   edited_at           TEXT,

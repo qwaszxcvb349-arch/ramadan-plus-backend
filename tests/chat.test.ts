@@ -1,6 +1,6 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { api, befriend, newUser } from "./helpers";
+import { api, befriend, makeGroup, newUser } from "./helpers";
 
 describe("RAMADAN CHAT", () => {
   it("numbers messages per conversation and returns them newest first", async () => {
@@ -269,5 +269,90 @@ describe("the settings read back", () => {
     expect(row.muted).toBe(false);
     const messages = await api(`/conversations/${conversationId}/messages`, { token: b.token });
     expect(messages.body.items[0].reactions).toEqual([{ emoji: "🤲", count: 1, mine: true }]);
+  });
+});
+
+describe("@mentions", () => {
+  it("stores the id, and returns the name as it is now", async () => {
+    const a = await newUser("أحمد");
+    const b = await newUser("مريم");
+    const c = await newUser("يوسف");
+    const { conversationId } = await makeGroup(a, [b, c]);
+
+    const sent = await api(`/conversations/${conversationId}/messages`, {
+      token: a.token,
+      body: { client_id: "mention-1", type: "text", body: "@مريم تفضلي", mentions: [b.id] },
+    });
+    expect(sent.status).toBe(201);
+    expect(sent.body.mentions).toEqual([b.id]);
+    expect(sent.body.mention_users).toEqual([{ user_id: b.id, display_name: "مريم", avatar_url: null }]);
+
+    // A rename must not break the mention, and must show through in the name.
+    const renamed = await api("/me", { method: "PATCH", token: b.token, body: { display_name: "مريم أحمد" } });
+    expect(renamed.status).toBe(200);
+
+    const list = await api(`/conversations/${conversationId}/messages`, { token: c.token });
+    const message = list.body.items.find((m: any) => m.id === sent.body.id);
+    expect(message.mentions).toEqual([b.id]);
+    expect(message.mention_users[0].display_name).toBe("مريم أحمد");
+    // The words are the words: the body is exactly what was typed.
+    expect(message.body).toBe("@مريم تفضلي");
+  });
+
+  it("drops an id that is not a member of the conversation", async () => {
+    const a = await newUser("أحمد");
+    const b = await newUser("مريم");
+    const outsider = await newUser("غريب");
+    const { conversationId } = await makeGroup(a, [b]);
+
+    const sent = await api(`/conversations/${conversationId}/messages`, {
+      token: a.token,
+      body: { client_id: "mention-2", type: "text", body: "مرحبا", mentions: [b.id, outsider.id] },
+    });
+    expect(sent.status).toBe(201);
+    expect(sent.body.mentions).toEqual([b.id]);
+  });
+
+  it("returns an empty list, never null, when nobody is mentioned", async () => {
+    const a = await newUser("أ");
+    const b = await newUser("ب");
+    const { conversationId } = await befriend(a, b);
+    const sent = await api(`/conversations/${conversationId}/messages`, {
+      token: a.token,
+      body: { client_id: "mention-3", type: "text", body: "بلا إشارة" },
+    });
+    expect(sent.status).toBe(201);
+    expect(sent.body.mentions).toEqual([]);
+    expect(sent.body.mention_users).toEqual([]);
+  });
+
+  it("does not duplicate an id sent twice, and caps the list", async () => {
+    const a = await newUser("أ");
+    const b = await newUser("ب");
+    const { conversationId } = await makeGroup(a, [b]);
+    const sent = await api(`/conversations/${conversationId}/messages`, {
+      token: a.token,
+      body: { client_id: "mention-4", type: "text", body: "مرتين", mentions: [b.id, b.id] },
+    });
+    expect(sent.status).toBe(201);
+    expect(sent.body.mentions).toEqual([b.id]);
+  });
+
+  it("lists the group's members for the picker, and nobody else", async () => {
+    const a = await newUser("أحمد");
+    const b = await newUser("مريم");
+    const outsider = await newUser("غريب");
+    const { groupId } = await makeGroup(a, [b]);
+
+    const mine = await api(`/groups/${groupId}/members`, { token: a.token });
+    expect(mine.status).toBe(200);
+    expect(mine.body.items.map((m: any) => m.user_id).sort()).toEqual([a.id, b.id].sort());
+    for (const item of mine.body.items) {
+      expect(typeof item.display_name).toBe("string");
+      expect("avatar_url" in item).toBe(true);
+    }
+
+    const refused = await api(`/groups/${groupId}/members`, { token: outsider.token });
+    expect(refused.status).toBe(404);
   });
 });

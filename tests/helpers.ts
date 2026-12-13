@@ -77,3 +77,26 @@ export async function setUsername(user: TestUser, username: string): Promise<voi
   const res = await api("/me/username", { method: "PUT", token: user.token, body: { username } });
   if (res.status !== 200) throw new Error(`username failed: ${JSON.stringify(res.body)}`);
 }
+
+/** A private group with the owner and the given members, each befriended and invited. */
+export async function makeGroup(
+  owner: TestUser,
+  members: TestUser[],
+  name = "مجموعة",
+): Promise<{ groupId: string; conversationId: string }> {
+  const created = await api("/groups", { token: owner.token, body: { name, visibility: "private" } });
+  if (created.status !== 201) throw new Error(`group create failed: ${created.status} ${JSON.stringify(created.body)}`);
+  const groupId = created.body.id as string;
+  for (const member of members) {
+    await befriend(owner, member);
+    const invite = await api(`/groups/${groupId}/invites`, { token: owner.token, body: { user_ids: [member.id] } });
+    if (invite.status !== 201) throw new Error(`invite failed: ${invite.status} ${JSON.stringify(invite.body)}`);
+    const accepted = await api(`/groups/invites/${invite.body.created[0]}/accept`, {
+      method: "POST",
+      token: member.token,
+      body: {},
+    });
+    if (accepted.status !== 200) throw new Error(`invite accept failed: ${accepted.status}`);
+  }
+  return { groupId, conversationId: created.body.conversation_id as string };
+}

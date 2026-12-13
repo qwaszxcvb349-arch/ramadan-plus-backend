@@ -1,0 +1,11 @@
+-- @mentions in group chat.
+--
+-- Stored as ids, never as names: the mention is a link to a person, so renaming the person or
+-- renaming the group must not break it, and a name copied into a message row would go stale the
+-- moment someone changed theirs. The text the person typed stays exactly as typed; this column is
+-- the link, not the words.
+--
+-- JSON array of user ids, or NULL when a message mentions nobody. Only ids that were members of
+-- the conversation when the message was sent are stored, so a mention can never point at someone
+-- who was never in the thread.
+ALTER TABLE messages ADD COLUMN mentions TEXT;
