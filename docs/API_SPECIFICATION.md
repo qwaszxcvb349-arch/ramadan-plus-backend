@@ -735,6 +735,45 @@ Permissions enforced server-side, all covered by tests:
 
 ---
 
+## 6b. Socket events
+
+One WebSocket per user: `GET /v1/ws?token=<access token>` (or the bearer header), upgrade required.
+The server keeps the sockets in a per-user Durable Object and delivers events to whichever sockets
+that user has open on any device. Delivery is fire-and-forget: **the database is the record**, and a
+client that misses an event catches up over REST (`GET /conversations`, `GET /conversations/{id}/messages`).
+That is why ignoring an event the client does not know is safe, and why the events below are a
+notification layer, not a source of truth.
+
+Every frame is `{"event": "<name>", "data": {...}}`. The client may send only `{"event":"ping"}`;
+the server answers `pong` on that socket. Every write goes through the REST API, never the socket.
+
+| Event | Fires when | Payload | Who receives |
+| --- | --- | --- | --- |
+| `pong` | the client sends `{"event":"ping"}` | `{}` | the socket that pinged |
+| `message.new` | `POST /conversations/{id}/messages` succeeds | the full `Message`, including `mentions`, `mention_users`, `reactions` and `expires_at` | every member of the conversation, the sender included (so their other devices see it) |
+| `message.read` | `POST /conversations/{id}/read`, and only if that reader has `read_receipts` on | `{conversation_id, user_id, up_to_seq}` | every other member of the conversation |
+| `message.deleted` | `DELETE /messages/{id}` | `{conversation_id, message_id}` | every member of the conversation |
+| `typing` | `POST /conversations/{id}/typing` | `{conversation_id, user_id, state}` where `state` is `start` or `stop` | every member of the conversation, the sender included |
+| `conversation.pins` | a message is pinned or unpinned | `{conversation_id, message_id, pinned}` (`pinned` is true or false) | every member of the conversation |
+| `group.update` | a group changes: rename or other info edit (`kind: "renamed"`), someone joins by code (`member_joined`), a join request is approved (`member_joined`), someone is removed or leaves (`member_left`), a challenge is created (`challenge_created`), a khatma starts (`khatma_started`) | `{group_id, kind, ...}` plus `user` for the join kinds, `user_id` for `member_left`, `challenge_id` or `khatma_id` for those two | every member of the group conversation |
+| `group.join_request` | someone joins a group that has join requests on | `{group_id, request_id, user}` | every member of the group conversation (the requester is not a member yet, so not among them) |
+| `group.invite` | `POST /groups/{id}/invites` | `{invite_id, group, from}` where `group` is the full group object as the inviter sees it | the invitee only |
+| `friend.request` | `POST /friends/requests` | `{id, from, message, created_at}` | the person asked |
+| `friend.accepted` | `POST /friends/requests/{id}/accept` | `{user, conversation_id}` | the person who asked |
+| `friend.removed` | `DELETE /friends/{user_id}` | `{user_id}` | the other person |
+| `gift.new` | `POST /gifts` | `{id, gift, from, to, message, conversation_id, created_at}` | the recipient |
+| `gift.thanked` | `POST /gifts/{id}/thank` | `{gift_id, from_user_id}` | the sender of the gift |
+| `points.awarded` | a points event is credited, from `POST /points/events` or a daily deed | `{amount, balance, kind}` and, from the points route only, `badges_unlocked` | the person credited, on their own devices |
+
+Events that serve routes the app may not have built yet, listed so nothing is silently dropped:
+`challenge_created` and `khatma_started` (group challenges and the group khatma), `gift.thanked`,
+`friend.removed`, `group.invite`. They cost nothing to ignore: the same facts are readable over REST,
+and every one of them is a notification, not a state the client has to reconstruct.
+
+The app currently parses `message.new`, `message.read`, `message.deleted`, `typing`, `pong` and
+`conversation.pins`. Everything else it discards, which is safe for the reason above, and the list
+above is what it is discarding.
+
 ## 7. Points, levels, badges, certificates
 
 Points are **server-authoritative**. The app never sends an amount. It reports an event; the
