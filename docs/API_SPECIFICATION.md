@@ -935,6 +935,14 @@ The rules, which the app may rely on:
 - Members are read at delivery time, so someone who joined after the reminder was created still
   receives it, and someone who left does not.
 
+## 6f. Calls
+
+Published on its own as [docs/CALLS.md](CALLS.md). The Worker signals a call and never carries the
+media: offer, answer and ICE candidates are relayed over the socket and stored nowhere. There is no
+free TURN relay available to this project, so a call connects peer to peer over STUN, and the relay
+fallback (audio only, engaged only after ICE fails) is the second stage. A call still ringing after
+45 seconds is a missed call by the server's decision and shows as missed in both people's logs.
+
 ## 7. Points, levels, badges, certificates
 
 Points are **server-authoritative**. The app never sends an amount. It reports an event; the

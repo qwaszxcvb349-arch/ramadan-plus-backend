@@ -8,6 +8,7 @@ import authRoutes from "./routes/auth";
 import meRoutes from "./routes/me";
 import socialRoutes from "./routes/social";
 import chatRoutes from "./routes/chat";
+import callRoutes, { expireStaleCalls } from "./routes/calls";
 import mediaRoutes from "./routes/media";
 import giftRoutes from "./routes/gifts";
 import pointRoutes from "./routes/points";
@@ -54,6 +55,7 @@ app.route("/v1/auth", authRoutes);
 app.route("/v1", meRoutes);
 app.route("/v1", socialRoutes);
 app.route("/v1", chatRoutes);
+app.route("/v1", callRoutes);
 app.route("/v1", mediaRoutes);
 app.route("/v1", giftRoutes);
 app.route("/v1", pointRoutes);
@@ -189,5 +191,8 @@ export default {
     // View-once: unopened items past 14 days lose their bytes; so do sealed uploads never sent.
     const viewOnce = await purgeExpiredViewOnce(env);
     console.log(JSON.stringify({ event: "view_once_purged", ...viewOnce }));
+    // A call that is still ringing long after it should have is a missed call, not a live one.
+    const missedCalls = await expireStaleCalls(env);
+    console.log(JSON.stringify({ event: "calls_expired", missed: missedCalls }));
   },
 };

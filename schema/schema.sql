@@ -871,3 +871,22 @@ CREATE TABLE IF NOT EXISTS view_once_grants (
 );
 CREATE INDEX IF NOT EXISTS ix_view_once_grants_message ON view_once_grants(message_id);
 CREATE INDEX IF NOT EXISTS ix_media_view_once ON media(view_once_state, view_once_expires_at);
+
+-- Calls: signalling only, media peer to peer. See migrations/0027_calls.sql.
+CREATE TABLE IF NOT EXISTS calls (
+  id              TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  caller_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  callee_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind            TEXT NOT NULL,
+  state           TEXT NOT NULL,
+  started_at      TEXT NOT NULL,
+  answered_at     TEXT,
+  ended_at        TEXT,
+  ended_by        TEXT REFERENCES users(id) ON DELETE SET NULL,
+  end_reason      TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_calls_conversation ON calls(conversation_id, started_at);
+CREATE INDEX IF NOT EXISTS ix_calls_open ON calls(state, started_at);
+CREATE INDEX IF NOT EXISTS ix_calls_caller ON calls(caller_id, started_at);
+CREATE INDEX IF NOT EXISTS ix_calls_callee ON calls(callee_id, started_at);
