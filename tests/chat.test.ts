@@ -570,3 +570,52 @@ describe("pinned messages", () => {
     expect(byOwner.status).toBe(201);
   });
 });
+
+describe("the caller's rights on the conversation payload", () => {
+  it("resolves owner, admin and member rights, and returns null for a direct chat", async () => {
+    const owner = await newUser("مالك");
+    const admin = await newUser("مشرف");
+    const member = await newUser("عضو");
+    const { groupId, conversationId } = await makeGroup(owner, [admin, member]);
+
+    // Everyone starts as a plain member: the switches decide.
+    const asMember = await api(`/conversations/${conversationId}`, { token: member.token });
+    expect(asMember.body.group_permissions).toMatchObject({
+      my_role: "member",
+      members_can_send: true,
+      can_send_messages: true,
+      can_invite_by_link: false,
+    });
+
+    // The owner is never limited.
+    const asOwner = await api(`/conversations/${conversationId}`, { token: owner.token });
+    expect(asOwner.body.group_permissions.my_role).toBe("owner");
+    expect(asOwner.body.group_permissions.can_invite_by_link).toBe(true);
+
+    // An admin follows their own rights, a member follows the switch.
+    await api(`/groups/${groupId}/members/${admin.id}`, {
+      method: "PATCH",
+      token: owner.token,
+      body: { role: "admin", permissions: { can_send_messages: false } },
+    });
+    await api(`/groups/${groupId}`, { method: "PATCH", token: owner.token, body: { members_can_send: false } });
+
+    const adminRow = (await api("/conversations", { token: admin.token })).body.items.find((i: any) => i.id === conversationId);
+    expect(adminRow.group_permissions).toMatchObject({ my_role: "admin", can_send_messages: false });
+
+    const memberRow = (await api("/conversations", { token: member.token })).body.items.find((i: any) => i.id === conversationId);
+    expect(memberRow.group_permissions).toMatchObject({ my_role: "member", can_send_messages: false });
+
+    const ownerRow = (await api("/conversations", { token: owner.token })).body.items.find((i: any) => i.id === conversationId);
+    expect(ownerRow.group_permissions.can_send_messages).toBe(true);
+
+    // A direct chat has no group and no roles.
+    const a = await newUser("أ");
+    const b = await newUser("ب");
+    const direct = await befriend(a, b);
+    const directView = await api(`/conversations/${direct.conversationId}`, { token: a.token });
+    expect(directView.body.group_permissions).toBe(null);
+    const directRow = (await api("/conversations", { token: a.token })).body.items.find((i: any) => i.id === direct.conversationId);
+    expect(directRow.group_permissions).toBe(null);
+  });
+});

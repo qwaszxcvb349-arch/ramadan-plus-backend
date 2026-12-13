@@ -428,6 +428,31 @@ and a `Retry-After: 2` header, never a `500`. Proven at 800 and 1,200 simultaneo
 - `GET /groups/{group_id}` also carries `my_permissions`: the four booleans for the caller, so a
   client does not have to infer what it may do from `my_role`.
 
+### The caller's rights on a conversation
+
+Every group conversation carries `group_permissions`, on `GET /conversations` rows and on
+`GET /conversations/{id}` alike, so the thread screen can disable the composer without a second call
+to `GET /groups/{id}`:
+
+```json
+"group_permissions": {
+  "my_role": "owner" | "admin" | "member",
+  "members_can_send": true, "members_can_edit_info": false,
+  "members_can_add_members": true, "members_can_invite_by_link": false,
+  "can_send_messages": true, "can_edit_info": false,
+  "can_add_members": true, "can_invite_by_link": false
+}
+```
+
+The `members_can_*` fields are the group's raw switches. The `can_*` fields are the caller's
+effective rights, already resolved through all three layers, and they are what the client should
+read: `can_send_messages` answers "may this person post in this conversation right now", with the
+owner always true, an admin following their stored rights, and a member following the group switch.
+
+In a direct chat `group_permissions` is `null`: there is no group, no roles and nothing to resolve.
+It is never absent and never an empty object, so `if (conversation.group_permissions?.can_send_messages
+=== false)` is the whole client-side check.
+
 ### Group switches: what a plain member may do
 
 Four switches on the group, WhatsApp's model, both layers enforced on the routes that name them.

@@ -203,6 +203,64 @@ export async function purgeExpiredMessages(env: Env): Promise<number> {
   return rows.length;
 }
 
+/**
+ * What this person may do in each of these groups, already resolved.
+ *
+ * The client needs one answer, "may I send in this conversation right now", not the three layers
+ * that produce it. Resolving it here means the precedence lives in one place: the owner can do
+ * everything, an admin gets their stored rights, a member gets the group's switches, and a direct
+ * chat has none of this at all.
+ *
+ * Two queries for a whole page of conversations, not two per conversation: D1 counts queries per
+ * request and a long conversation list would otherwise spend the budget on this.
+ */
+async function groupPermissionsFor(
+  env: Env,
+  userId: string,
+  groupIds: string[],
+): Promise<Map<string, any>> {
+  const map = new Map<string, any>();
+  const ids = [...new Set(groupIds.filter(Boolean))].slice(0, 100);
+  if (ids.length === 0) return map;
+  const placeholders = ids.map(() => "?").join(",");
+  const groups = await env.DB.prepare(
+    `SELECT id, members_can_send, members_can_edit_info, members_can_add_members, members_can_invite_by_link
+       FROM groups WHERE id IN (${placeholders})`,
+  )
+    .bind(...ids)
+    .all<any>();
+  const mine = await env.DB.prepare(
+    `SELECT gm.group_id, gm.role, r.can_send_messages, r.can_edit_info, r.can_add_members, r.can_invite_by_link
+       FROM group_members gm
+       LEFT JOIN group_admin_rights r ON r.group_id = gm.group_id AND r.user_id = gm.user_id
+      WHERE gm.user_id = ? AND gm.group_id IN (${placeholders})`,
+  )
+    .bind(userId, ...ids)
+    .all<any>();
+  const byGroup = new Map((mine.results ?? []).map((row: any) => [row.group_id, row]));
+  for (const group of groups.results ?? []) {
+    const membership = byGroup.get(group.id);
+    if (!membership) continue;
+    const role = membership.role as "owner" | "admin" | "member";
+    const adminRight = (key: string) => (membership as any)[key] !== 0;
+    const switched = (key: string) => group[key] !== 0;
+    const effective = (right: string, memberSwitch: string) =>
+      role === "owner" ? true : role === "admin" ? adminRight(right) : switched(memberSwitch);
+    map.set(group.id, {
+      my_role: role,
+      members_can_send: switched("members_can_send"),
+      members_can_edit_info: switched("members_can_edit_info"),
+      members_can_add_members: switched("members_can_add_members"),
+      members_can_invite_by_link: switched("members_can_invite_by_link"),
+      can_send_messages: effective("can_send_messages", "members_can_send"),
+      can_edit_info: effective("can_edit_info", "members_can_edit_info"),
+      can_add_members: effective("can_add_members", "members_can_add_members"),
+      can_invite_by_link: effective("can_invite_by_link", "members_can_invite_by_link"),
+    });
+  }
+  return map;
+}
+
 /** Membership is the only key to a conversation. A removed member gets 404, never a partial view. */
 async function requireMember(c: Context<App>, conversationId: string) {
   const { user } = auth(c);
@@ -373,6 +431,11 @@ chat.get("/conversations", requireAuth, async (c) => {
   )
     .bind(user.id, archivedView)
     .all<any>();
+  const permissions = await groupPermissionsFor(
+    c.env,
+    user.id,
+    rows.results.filter((row: any) => row.type === "group" && row.group_id).map((row: any) => row.group_id),
+  );
   const items = [];
   for (const row of rows.results) {
     const unread = await c.env.DB.prepare(
@@ -393,6 +456,9 @@ chat.get("/conversations", requireAuth, async (c) => {
       group_id: row.group_id,
       peer: row.type === "direct" ? await directPeer(c, row.id, user.id) : null,
       group: row.type === "group" ? await groupSummary(c, row.group_id) : null,
+      // The caller's own rights in this group, already resolved; null in a direct chat, which has
+      // no group and no roles.
+      group_permissions: row.type === "group" && row.group_id ? permissions.get(row.group_id) ?? null : null,
       last_message: last ? await serializeMessage(c, c.env, last, undefined, ...(await mentionContext(c, c.env, [last]))) : null,
       unread_count: unread?.n ?? 0,
       my_last_read_seq: row.last_read_seq,
@@ -448,6 +514,11 @@ async function conversationView(c: Context<App>, conversationId: string) {
     group_id: conversation.group_id,
     peer: conversation.type === "direct" ? await directPeer(c, conversation.id, user.id) : null,
     group: conversation.type === "group" ? await groupSummary(c, conversation.group_id) : null,
+    // Same shape as a row of the list, so the thread screen and the list never disagree.
+    group_permissions:
+      conversation.type === "group" && conversation.group_id
+        ? (await groupPermissionsFor(c.env, user.id, [conversation.group_id])).get(conversation.group_id) ?? null
+        : null,
     members: members.results.map((m: any) => ({
       user_id: m.user_id,
       display_name: m.display_name,
