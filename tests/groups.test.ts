@@ -125,3 +125,48 @@ describe("group challenges", () => {
     expect(asOutsider.status).toBe(404);
   });
 });
+
+describe("resetting the invite code", () => {
+  it("issues a new code, kills the old one, and only the owner or an admin can do it", async () => {
+    const owner = await newUser("مالك");
+    const admin = await newUser("مشرف");
+    const member = await newUser("عضو");
+    const joiner = await newUser("داخل");
+    const groupId = await makeGroup(owner.token, "مجموعة الرمز");
+
+    for (const person of [admin, member]) {
+      await befriend(owner, person);
+      const invite = await api(`/groups/${groupId}/invites`, { token: owner.token, body: { user_ids: [person.id] } });
+      expect(invite.status).toBe(201);
+      await api(`/groups/invites/${invite.body.created[0]}/accept`, { method: "POST", token: person.token, body: {} });
+    }
+    const promoted = await api(`/groups/${groupId}/members/${admin.id}`, {
+      method: "PATCH",
+      token: owner.token,
+      body: { role: "admin" },
+    });
+    expect(promoted.status).toBe(200);
+
+    const before = await api(`/groups/${groupId}`, { token: owner.token });
+    const oldCode = before.body.join_code as string;
+
+    const reset = await api(`/groups/${groupId}/invites/reset`, { method: "POST", token: admin.token, body: {} });
+    expect(reset.status).toBe(200);
+    const newCodeValue = reset.body.join_code as string;
+    expect(newCodeValue).not.toBe(oldCode);
+    expect(newCodeValue.length).toBe(6);
+
+    // The old code is dead at once, the new one works.
+    const withOld = await api("/groups/join", { token: joiner.token, body: { join_code: oldCode } });
+    expect(withOld.status).toBe(404);
+    const withNew = await api("/groups/join", { token: joiner.token, body: { join_code: newCodeValue } });
+    expect(withNew.status).toBe(200);
+
+    // A plain member cannot rotate it, and neither can a stranger.
+    const byMember = await api(`/groups/${groupId}/invites/reset`, { method: "POST", token: member.token, body: {} });
+    expect(byMember.status).toBe(403);
+    const stranger = await newUser("غريب");
+    const byStranger = await api(`/groups/${groupId}/invites/reset`, { method: "POST", token: stranger.token, body: {} });
+    expect(byStranger.status).toBe(404);
+  });
+});

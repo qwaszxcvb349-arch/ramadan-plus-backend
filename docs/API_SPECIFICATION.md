@@ -397,6 +397,14 @@ and a `Retry-After: 2` header, never a `500`. Proven at 800 and 1,200 simultaneo
 - `GET /groups` → my groups with `member_count`, `my_role`, `last_message_at`.
 - `GET /groups/{group_id}` → `Group` (members only).
 - `PATCH /groups/{group_id}` `{ name?, description?, avatar_media_id?, join_code_rotate?: true }` → admin/owner only.
+  All four are optional and independent; only the fields present change. `description` is capped at
+  300 characters and an empty string clears it. `join_code_rotate: true` issues a new join code in
+  the same statement, so the old one stops working at the same moment. Returns the full `Group`.
+- `POST /groups/{group_id}/invites/reset` → `200 { "group_id", "join_code", "rotated_at" }`.
+  Owner or admin only; a plain member gets `403`, a non-member `404`. Issues a new 6-character join
+  code and kills the old one in the same `UPDATE`, so there is no window where both work. The
+  returned code is the one to show on the invite screen. This is the dedicated route; the
+  `join_code_rotate` field above does the same thing inside a rename.
 - `POST /groups/join` `{ "join_code": "..." }` → `200 Group`; `409` if already a member.
 - `GET /groups/invites` → the invites addressed to me that I have not answered:
   `{ "items": [{ "id", "group": { "id", "name", "avatar_url", "member_count" },
@@ -460,9 +468,14 @@ Conversation = {
   "body": "text for type=text",
   "media_id": "string for image/voice/sticker",
   "metadata": { "any": "type specific" },
-  "reply_to_message_id": "string | null"
+  "reply_to_message_id": "string | null",
+  "mentions": ["user_id", "..."]
 }
 ```
+`mentions` is optional and may be omitted. Each id must be a member of the conversation at send
+time; an id that is not a member is dropped rather than rejecting the send, so a stale picker can
+never fail a message. At most 50 ids are accepted and the first 20 are kept, with duplicates
+collapsed. The response's `mentions` is what was actually kept.
 → `201 Message`. Sending the same `client_id` twice returns the first message with `200` (never a duplicate).
 `body` is trimmed before it is stored, and a `text` message whose body is empty or only
 whitespace is refused with `400 validation_failed` (`fields.body`), not stored.
@@ -474,6 +487,9 @@ whitespace is refused with `400 validation_failed` (`fields.body`), not stored.
   "sender": { "user_id", "display_name", "avatar_url" },
   "type": "text", "body": "...", "media": Media | null, "metadata": {},
   "reply_to_message_id": null,
+  "mentions": ["user_id", "..."],
+  "mention_users": [{ "user_id": "...", "display_name": "مريم", "avatar_url": null }],
+  "reactions": [{ "emoji": "🤲", "count": 1, "mine": false }],
   "state": "sent" | "delivered" | "read",
   "created_at": "ISO", "edited_at": null, "deleted_at": null
 }
@@ -481,6 +497,46 @@ whitespace is refused with `400 validation_failed` (`fields.body`), not stored.
 
 `seq` is a per-conversation, gap-free, server-assigned integer. Order by `seq`, never by clock.
 
+`mentions` is always an array, empty when nobody is mentioned. The ids are stored with the message,
+so a rename never breaks a mention; `mention_users` carries the names as they are now, resolved at
+read time. Both fields appear on every message the server returns: the thread, search results, the
+`last_message` of a conversation row, the send response, and the `message.new` socket event. An id
+whose account is gone keeps its place with `display_name: null`.
+
+- `PATCH /conversations/{conversation_id}/settings`
+
+```json
+{ "muted": true, "archived": false, "pinned": true }
+```
+
+  → `200 { "conversation_id": "...", "muted": true, "archived": false, "pinned": true }`
+
+  Three optional boolean fields, and nothing else. Exact meaning of each case:
+
+  | What the client sends | What happens |
+  | --- | --- |
+  | field left out | that setting keeps its current value, untouched |
+  | `"pinned": true` | pinned now; pinning an already pinned conversation keeps its original pin time |
+  | `"pinned": false` | **unpins.** `false` clears the setting; it is never ignored |
+  | `"pinned": null` | `400 validation_failed` with `fields.pinned`. `null` is not accepted: it is not a boolean, so the request is refused rather than silently treated as "keep" or as "clear" |
+  | `{}` (empty body) | `200`, all three unchanged |
+
+  So: omit to leave alone, `false` to clear, `true` to set. There is no null case to handle.
+  My own view of the conversation only, in one call because the long-press menu sets the three
+  together. Members only (`404` otherwise). Always answers with all three as booleans, never null.
+  The same three booleans are on every row of `GET /conversations` and on `GET /conversations/{id}`.
+- `GET /conversations?archived=1` → only the conversations I archived; `?include_archived=1` → both.
+  Without either, archived conversations are left out. A conversation I hid is out of all three
+  until a message newer than the moment I hid it arrives.
+- `DELETE /conversations/{conversation_id}` → `204`. "Delete for me" only: it sets `hidden_at` on my
+  own membership row. The messages are kept for everyone, the other person sees nothing change, and
+  the thread comes back to my list when a new message arrives. Nothing is deleted for everyone.
+- `POST /conversations/{conversation_id}/unread` → `200 { "conversation_id", "unread_count" }`. Moves
+  my read cursor back one message, so the count the app already draws is 1 and reading it again
+  clears it.
+- `PUT /messages/{message_id}/reactions` `{ "emoji": "🤲" }` → `200 { "message_id", "reactions" }`.
+  One reaction per person: a second emoji replaces the first. `DELETE /messages/{message_id}/reactions`
+  removes mine and answers the same shape.
 - `POST /conversations/{conversation_id}/read` `{ "up_to_seq": 42 }` → `204`. Marks read and emits receipts to the sender if `read_receipts` is on.
 - `POST /conversations/{conversation_id}/delivered` `{ "message_ids": ["..."] }` → `204`.
 - `DELETE /messages/{message_id}` → soft delete, own message only, within 24h; body is cleared and `deleted_at` set.

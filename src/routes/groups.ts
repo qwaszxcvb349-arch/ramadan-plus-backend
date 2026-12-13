@@ -283,6 +283,27 @@ groupRoutes.post("/groups/invites/:inviteId/accept", requireAuth, async (c) => {
   return c.json(await groupView(c, invite.group_id, user.id));
 });
 
+/**
+ * Rotate the group's join code: the old code dies in the same UPDATE that writes the new one, so
+ * there is never a moment when both open the door. Owner or admin only, because the code is how
+ * people get in; a plain member and a stranger both get 404, which is the same answer this API
+ * gives for any group you are not in.
+ *
+ * This is the route the invite screen calls. PATCH /groups/{id} with {"join_code_rotate": true}
+ * still works and does the same thing in the same transaction as a rename.
+ */
+groupRoutes.post("/groups/:id/invites/reset", requireAuth, async (c) => {
+  const groupId = c.req.param("id");
+  await requireRole(c, groupId, ["owner", "admin"]);
+  const joinCode = newCode(6);
+  const now = nowIso();
+  const result = await c.env.DB.prepare(`UPDATE groups SET join_code = ?, updated_at = ? WHERE id = ?`)
+    .bind(joinCode, now, groupId)
+    .run();
+  if ((result.meta?.changes ?? 0) === 0) throw errors.notFound();
+  return c.json({ group_id: groupId, join_code: joinCode, rotated_at: now });
+});
+
 groupRoutes.get("/groups/:id/members", requireAuth, async (c) => {
   const { user } = auth(c);
   const groupId = c.req.param("id");
