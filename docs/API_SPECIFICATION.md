@@ -823,16 +823,22 @@ has no members, no messages and no read receipts. The screen is the channel; the
   "follower_count": 128, "post_count": 34,
   "my_role": "owner" | "follower" | "none",
   "following": true, "muted": false,
+  "share_url": "https://ramadan-plus-backend.hmoo-al-king.workers.dev/c/daily_reminder",
   "link_path": "/c/daily_reminder",
   "created_at": "ISO", "updated_at": "ISO"
 }
 ```
 
 `handle` is the channel's identity: unique, 3 to 30 characters of `a-z`, `0-9` and `_`, lowercased.
-It is what a copy-link shares, and it never changes unless the owner changes it. `link_path` is the
-path a client appends to its own domain or deep-link scheme; the server does not invent a domain, so
-the app decides what `https://<domain>/c/daily_reminder` or `ramadanplus://c/daily_reminder` looks
-like. `my_role` is `owner` for the creator, `follower` for someone who follows it, `none` otherwise.
+It is what a copy-link shares, and it never changes unless the owner changes it.
+
+`share_url` is the whole link, served by this Worker: `https://<worker host>/c/<handle>`. Opening it
+returns a small HTML page with the channel's name, description, follower and post counts and its
+handle, so a copied link opens something real today. A private channel's page answers `404`, the same
+answer the API gives, so a link is not a way to learn that a private channel exists. The page needs
+no session and holds nothing private.
+
+`link_path` is the same path on its own, for an app that would rather build its own deep link. `my_role` is `owner` for the creator, `follower` for someone who follows it, `none` otherwise.
 `muted` is that person's own setting and is `false` for someone who does not follow it.
 
 - `POST /channels` `{ "name": "...", "handle"?: "...", "description"?: "...", "avatar_media_id"?: "..." }`
@@ -892,6 +898,10 @@ A post is one broadcast: text, one media item, or both. Only the owner may post.
   or owning it.
 - `DELETE /channels/{id}/posts/{post_id}` → `204`, owner only. The post becomes a tombstone with the
   body cleared, so the reaction row and the view count keep their place in a follower's feed.
+
+- `GET /c/{handle}` (no `/v1`, no session) → the page a copied link opens: `text/html`, the channel's
+  name, description, follower and post counts and its handle. `404` for an unknown handle and for a
+  private channel.
 
 Nothing here is a stub: every route above writes or reads a row. A control the screen offers must map
 to one of these, and if it maps to nothing, it is a control that does nothing and should not ship.
