@@ -44,8 +44,8 @@ A test suite passing is not a substitute for a live call, and this file never pr
 | message edit | live | live run: sender's edit 200 with `edited` and mentions, somebody else 403 |
 | forward with a forwarded marker | live | live run: forwarded to a third account, `forwarded: true`, `forward_count: 1` |
 | starred messages | live | live run: star survived the sender's delete, listed from the snapshot with `message_exists: false` |
-| star: per-message `starred` flag and `GET /messages/{id}/star` | sandbox | tests only so far; the live run covers set/unset/list, not the flag |
-| reports: a repeat report by the same person is the same report | sandbox | tests only so far |
+| star: per-message `starred` flag and `GET /messages/{id}/star` | live | live run: flag false before, true for the person who starred, false for the sender on the same message; the single-message route answered `starred: true` with a timestamp, then false after unstar; an outsider got 404 |
+| reports: a repeat report by the same person is the same report | live | live run: first report 201 `duplicate: false`, the repeat 200 `duplicate: true` with the same `report_id`; an outsider reporting the same message got 404. Migration 0033 removed 2 duplicate rows that were already in the live table |
 | documents and a general file kind | live | live run: PDF uploaded with its Arabic name, sent, downloaded as an attachment; over-size 413; unlisted type 415 |
 | documents: the 1 GB project wall | sandbox | the check exists and is tested, but reaching 1 GB live was not attempted |
 | reports: snapshot of the reported message | live | 9 numbered live calls; the snapshot survived the sender deleting the message |
