@@ -217,7 +217,17 @@ phoneRoutes.post("/phone/start", async (c) => {
 
   const number = whatsappNumber(c.env);
   if (!number) {
-    // No transport yet: the code is shown on the screen instead of pretending to be sent. The
+    // The on-screen code is a test affordance, not a sign-in method, so it is off the moment a real
+    // sender exists: with email configured, a request that names no address is a bad request, not a
+    // quiet fallback to printing a code on the screen.
+    if (emailConfigured(c.env)) {
+      throw new ApiError(
+        "email_required",
+        400,
+        "Send the address the code should go to: the server can email it now, so it will not print a code on the screen.",
+      );
+    }
+    // No transport at all yet: the code is shown on the screen instead of pretending to be sent. The
     // account it creates is real; only the delivery is provisional, and the response says so.
     const shown = await issueOnScreen(c, body.phone, "signup", null);
     return c.json(
