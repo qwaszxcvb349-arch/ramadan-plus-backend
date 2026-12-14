@@ -6,6 +6,7 @@ import { ApiError, errors, nowIso, parseJson } from "../lib/http";
 import { randomToken } from "../lib/ids";
 import { sha256Hex } from "../lib/crypto";
 import { createUser, issueTokens, serializeMe, upsertDevice } from "../lib/auth";
+import { adminKeyMatches } from "./admin";
 import { enforceRateLimit } from "../lib/ratelimit";
 import { whatsappNumber } from "../lib/whatsapp";
 import { codeEmailText, emailConfigured, sendEmail } from "../lib/email";
@@ -351,6 +352,12 @@ phoneRoutes.post("/phone/verify", async (c) => {
     )
       .bind(email, now, userId, email)
       .run();
+  }
+  // A walk-through signs in with a throwaway number, which makes a real account every run. The
+  // header carries the worker's own secret, so only a caller holding it can create one, and the
+  // account is then findable and deletable through the admin routes.
+  if (created && adminKeyMatches(c.env, c.req.header("x-test-account-key"))) {
+    await c.env.DB.prepare(`UPDATE users SET test_account = 1, updated_at = ? WHERE id = ?`).bind(now, userId).run();
   }
   const deviceId = await upsertDevice(c.env, userId, body.device_id, body.device_name, body.platform);
   const tokens = await issueTokens(c.env, userId, deviceId);

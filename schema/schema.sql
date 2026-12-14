@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS users (
   -- Bumped whenever the password changes. Tokens carry the epoch they were minted with, so an old
   -- token is refused by comparison rather than by clock.
   token_epoch               INTEGER NOT NULL DEFAULT 0,
+  test_account INTEGER NOT NULL DEFAULT 0,
   is_suspended      INTEGER NOT NULL DEFAULT 0,
   created_at        TEXT NOT NULL,
   updated_at        TEXT NOT NULL

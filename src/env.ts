@@ -39,6 +39,8 @@ export interface Env {
    * routes say so: a queue nobody can open is a queue that pretends reports are being reviewed.
    */
   REPORTS_OWNER_USER_ID?: string;
+  /** When set, a sign-up that presents it is marked a test account, and the admin routes exist. */
+  TEST_ACCOUNT_SECRET?: string;
   /**
    * The Firebase service-account JSON for push, as a Worker secret. Unset means push is not
    * configured, and the routes say so rather than pretending a notification was sent.
