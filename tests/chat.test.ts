@@ -504,31 +504,31 @@ describe("pinned messages", () => {
     return { a, b, conversationId, ids };
   }
 
-  it("pins up to four, shows them in the banner, and refuses the fifth", async () => {
+  it("pins up to three, shows them in the banner, and refuses the fourth", async () => {
     const { a, b, conversationId, ids } = await chatWithMessages(5);
-    for (let i = 0; i < 4; i += 1) {
+    for (let i = 0; i < 3; i += 1) {
       const pinned = await api(`/conversations/${conversationId}/pins`, {
         token: a.token,
         body: { message_id: ids[i], duration_seconds: 604800 },
       });
       expect(pinned.status).toBe(201);
     }
-    const fifth = await api(`/conversations/${conversationId}/pins`, {
+    const fourth = await api(`/conversations/${conversationId}/pins`, {
       token: a.token,
-      body: { message_id: ids[4] },
+      body: { message_id: ids[3] },
     });
-    expect(fifth.status).toBe(409);
-    expect(fifth.body.error.message).toBe("A chat can hold 4 pinned messages. Unpin one first.");
+    expect(fourth.status).toBe(409);
+    expect(fourth.body.error.message).toBe("A chat can hold 3 pinned messages. Unpin one first.");
 
     const banner = await api(`/conversations/${conversationId}/pins`, { token: b.token });
     expect(banner.status).toBe(200);
-    expect(banner.body.items.length).toBe(4);
-    expect(banner.body.limit).toBe(4);
-    expect(banner.body.items[0].message.body).toBe("رسالة 3");
+    expect(banner.body.items.length).toBe(3);
+    expect(banner.body.limit).toBe(3);
+    expect(banner.body.items[0].message.body).toBe("رسالة 2");
 
     // The conversation view carries the banner too, so opening a chat needs no second call.
     const view = await api(`/conversations/${conversationId}`, { token: b.token });
-    expect(view.body.pins.length).toBe(4);
+    expect(view.body.pins.length).toBe(3);
   });
 
   it("unpins, and a pin with a duration unpins itself", async () => {

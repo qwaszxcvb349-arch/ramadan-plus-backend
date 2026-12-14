@@ -30,7 +30,10 @@ export default defineWorkersConfig({
             // than pretending a code went out.
             // The WhatsApp Cloud API, stubbed in the tests. In production these are a Meta app's own
             // values; without them the routes refuse rather than pretending a code went out.
-            WHATSAPP_NUMBER: "+15550001111",
+            // No business number in the test environment: that is the state production is in, and it
+            // is the branch that has to work tonight (the code is shown, not sent). The webhook is
+            // tested directly, which needs the app secret and the phone number id but not this.
+            WHATSAPP_NUMBER: "",
             WHATSAPP_PHONE_NUMBER_ID: "1234567890",
             WHATSAPP_ACCESS_TOKEN: "test-wa-token",
             WHATSAPP_APP_SECRET: "test-wa-secret",

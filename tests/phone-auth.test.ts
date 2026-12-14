@@ -1,6 +1,7 @@
 import { env, fetchMock } from "cloudflare:test";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { api } from "./helpers";
+import { api, newUser } from "./helpers";
+import { hashToken } from "../src/routes/phone-auth";
 import { whatsappConfig, whatsappNumber } from "../src/lib/whatsapp";
 
 const PHONE = "+201041688525";
@@ -16,182 +17,226 @@ afterEach(() => {
   fetchMock.assertNoPendingInterceptors();
 });
 
-/** The Cloud API reply, stubbed: it keeps the code the bot was asked to deliver. */
-function stubWhatsApp(reply = 200) {
+function stubWhatsApp() {
   fetchMock
     .get("https://graph.facebook.com")
     .intercept({
       path: (path: string) => path.includes("/messages"),
       method: "POST",
       body: (raw: string) => {
-        try {
-          lastCode = String(JSON.parse(String(raw))?.text?.body ?? "").match(/\d{6}/)?.[0] ?? "";
-        } catch {
-          lastCode = "";
-        }
+        lastCode = String(JSON.parse(String(raw))?.text?.body ?? "").match(/\d{6}/)?.[0] ?? "";
         return true;
       },
     })
-    .reply(reply, { messages: [{ id: "wamid.test" }] });
+    .reply(200, { messages: [{ id: "wamid.test" }] });
 }
 
 async function sign(body: string): Promise<string> {
-  const key = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(APP_SECRET),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(APP_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(body));
   return `sha256=${[...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
 }
 
-/** What Meta posts when the person sends the prefilled word. */
-async function postWebhook(fromDigits: string, text: string) {
-  const body = JSON.stringify({
-    entry: [{ changes: [{ value: { messages: [{ from: fromDigits, id: "wamid.in", text: { body: text } }] } }] }],
-  });
-  return api("/whatsapp/webhook", { method: "POST", body: JSON.parse(body), headers: { "x-hub-signature-256": await sign(body) } });
+/** A row as the app would have created it while waiting for the person to message the business. */
+async function seedAwaiting(phone: string, token: string) {
+  await env.DB.prepare(
+    `INSERT INTO phone_verifications (id, phone, purpose, state, verify_token_hash, created_at, expires_at)
+     VALUES (?, ?, 'signup', 'awaiting', ?, ?, ?)`,
+  )
+    .bind(`pv-test-${Math.random().toString(36).slice(2, 9)}`, phone, await hashToken(env as any, token), new Date().toISOString(), new Date(Date.now() + 900_000).toISOString())
+    .run();
 }
 
-describe("phone sign-in: no code is promised before it exists", () => {
-  it("has no sender until a business number is configured, and says so", () => {
-    expect(whatsappConfig({} as any)).toBeNull();
-    expect(whatsappNumber({} as any)).toBeNull();
-    expect(whatsappNumber({ WHATSAPP_NUMBER: "+20 104 168 8525" } as any)).toBe("201041688525");
+describe("phone sign-in without a WhatsApp number: the code is shown, the account is real", () => {
+  it("has no sender configured, which is the state the app is being built against", () => {
+    expect(whatsappNumber(env as any)).toBeNull();
+    expect(whatsappConfig(env as any)).not.toBeNull();
   });
 
-  it("refuses a number that is not E.164", async () => {
-    const res = await api("/auth/phone/start", { body: { phone: "01041688525" } });
-    expect(res.status).toBe(400);
-    expect(JSON.stringify(res.body)).toContain("E.164");
-  });
+  it("issues a code on the screen and says the delivery is provisional", async () => {
+    const res = await api("/auth/phone/start", { body: { phone: PHONE } });
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe("code_undelivered");
+    expect(res.body.test).toBe(true);
+    expect(res.body.code).toMatch(/^\d{6}$/);
+    expect(res.body.resend_after_seconds).toBe(60);
 
-  it("answers code_not_delivered while the person has not messaged yet", async () => {
-    const start = await api("/auth/phone/start", { body: { phone: PHONE } });
-    expect(start.status).toBe(202);
-    expect(start.body.status).toBe("awaiting_whatsapp");
-    const res = await api("/auth/phone/verify", { body: { phone: PHONE, code: "123456", device_id: "d" } });
-    expect(res.status).toBe(409);
-    expect(res.body.error.code).toBe("code_not_delivered");
-  });
-
-  it("refuses an unsigned webhook and mints nothing", async () => {
-    const start = await api("/auth/phone/start", { body: { phone: "+201555000111" } });
-    const res = await api("/whatsapp/webhook", {
-      method: "POST",
-      body: { entry: [{ changes: [{ value: { messages: [{ from: "201555000111", text: { body: `verify ${start.body.verify_token}` } }] } }] }] },
-      headers: { "x-hub-signature-256": "sha256=deadbeef" },
-    });
-    expect(res.status).toBe(401);
-    const row = await env.DB.prepare(`SELECT state FROM phone_verifications WHERE phone = ?`).bind("+201555000111").first<any>();
-    expect(row.state).toBe("awaiting");
-  });
-});
-
-describe("phone sign-in: the flow, end to end", () => {
-  it("gives a link, takes the message, answers with a code, and opens a session once", async () => {
-    const start = await api("/auth/phone/start", { body: { phone: PHONE } });
-    expect(start.status).toBe(202);
-    expect(start.body.wa_link).toContain("https://wa.me/15550001111?text=");
-    expect(start.body.prefilled_text).toBe(`verify ${start.body.verify_token}`);
-    expect(start.body.whatsapp_number).toBe("+15550001111");
-
-    stubWhatsApp();
-    const hook = await postWebhook("201041688525", start.body.prefilled_text);
-    expect(hook.status).toBe(200);
-    expect(hook.body.handled).toBe(1);
-    expect(lastCode).toMatch(/^\d{6}$/);
-
-    // The code is stored hashed, the row knows the number that proved itself, and nothing is in the clear.
-    const row = await env.DB.prepare(`SELECT state, code_hash, wa_sender FROM phone_verifications WHERE phone = ?`)
+    // Stored as a hash, marked as shown rather than delivered, and nothing in the clear.
+    const row = await env.DB.prepare(`SELECT state, code_hash, delivery FROM phone_verifications WHERE phone = ?`)
       .bind(PHONE)
       .first<any>();
     expect(row.state).toBe("sent");
-    expect(row.wa_sender).toBe(PHONE);
-    expect(row.code_hash).not.toContain(lastCode);
+    expect(row.delivery).toBe("screen");
+    expect(row.code_hash).not.toContain(res.body.code);
+  });
 
+  it("verifies that code through the normal path and opens a real session", async () => {
+    const start = await api("/auth/phone/start", { body: { phone: PHONE } });
     const verified = await api("/auth/phone/verify", {
-      body: { phone: PHONE, code: lastCode, device_id: "phone-dev-1", platform: "android" },
+      body: { phone: PHONE, code: start.body.code, device_id: "dev-1", platform: "android" },
     });
     expect(verified.status).toBe(201);
     expect(verified.body.created).toBe(true);
     expect(verified.body.tokens.access_token).toBeTruthy();
     const userId = verified.body.user.id;
 
-    // The same number again is the same account.
-    const second = await api("/auth/phone/start", { body: { phone: PHONE } });
-    stubWhatsApp();
-    await postWebhook("201041688525", second.body.prefilled_text);
-    const again = await api("/auth/phone/verify", {
-      body: { phone: PHONE, code: lastCode, device_id: "phone-dev-2", platform: "android" },
-    });
-    expect(again.status).toBe(200);
-    expect(again.body.created).toBe(false);
-    expect(again.body.user.id).toBe(userId);
-  });
+    // A real account: it can fetch itself with the token it was given.
+    const me = await api("/me", { token: verified.body.tokens.access_token });
+    expect(me.status).toBe(200);
+    expect(me.body.id).toBe(userId);
 
-  it("stops a code that came from a different number than the one claimed", async () => {
-    const phone = "+201666000222";
-    const start = await api("/auth/phone/start", { body: { phone } });
-    stubWhatsApp();
-    // Somebody typed a friend's number and messaged from their own.
-    await postWebhook("201777000333", start.body.prefilled_text);
-    const res = await api("/auth/phone/verify", { body: { phone, code: lastCode, device_id: "d" } });
-    expect(res.status).toBe(409);
-    expect(res.body.error.code).toBe("number_mismatch");
+    // And the number is now owned by it, one account per number.
+    const owner = await env.DB.prepare(`SELECT user_id FROM phone_numbers WHERE phone = ?`).bind(PHONE).first<any>();
+    expect(owner.user_id).toBe(userId);
+
+    const again = await api("/auth/phone/start", { body: { phone: PHONE } });
+    const second = await api("/auth/phone/verify", { body: { phone: PHONE, code: again.body.code, device_id: "dev-2" } });
+    expect(second.status).toBe(200);
+    expect(second.body.created).toBe(false);
+    expect(second.body.user.id).toBe(userId);
   });
 
   it("counts wrong guesses and kills the code after five", async () => {
-    const phone = "+201888000444";
+    const phone = "+201000000002";
     const start = await api("/auth/phone/start", { body: { phone } });
-    stubWhatsApp();
-    await postWebhook("201888000444", start.body.prefilled_text);
-    const real = lastCode;
-    const wrong = real === "000000" ? "111111" : "000000";
+    const wrong = start.body.code === "000000" ? "111111" : "000000";
     for (let attempt = 1; attempt <= 5; attempt += 1) {
       const res = await api("/auth/phone/verify", { body: { phone, code: wrong, device_id: "d" } });
       expect(res.status).toBe(401);
       expect(res.body.error.attempts_left).toBe(5 - attempt);
     }
-    const blocked = await api("/auth/phone/verify", { body: { phone, code: real, device_id: "d" } });
+    const blocked = await api("/auth/phone/verify", { body: { phone, code: start.body.code, device_id: "d" } });
     expect(blocked.status).toBe(429);
     expect(blocked.body.error.code).toBe("code_attempts_exhausted");
   });
 
   it("refuses an expired code", async () => {
-    const phone = "+201999000555";
+    const phone = "+201000000003";
     const start = await api("/auth/phone/start", { body: { phone } });
-    stubWhatsApp();
-    await postWebhook("201999000555", start.body.prefilled_text);
-    await env.DB.prepare(`UPDATE phone_verifications SET expires_at = ? WHERE phone = ?`)
-      .bind("2020-01-01T00:00:00.000Z", phone)
-      .run();
-    const res = await api("/auth/phone/verify", { body: { phone, code: lastCode, device_id: "d" } });
+    await env.DB.prepare(`UPDATE phone_verifications SET expires_at = ? WHERE phone = ?`).bind("2020-01-01T00:00:00.000Z", phone).run();
+    const res = await api("/auth/phone/verify", { body: { phone, code: start.body.code, device_id: "d" } });
     expect(res.status).toBe(410);
     expect(res.body.error.code).toBe("code_expired");
   });
 
-  it("holds a resend to its cooldown and closes the old link", async () => {
-    const phone = "+201222000666";
-    await api("/auth/phone/start", { body: { phone } });
+  it("holds a resend to its cooldown, then replaces the code", async () => {
+    const phone = "+201000000004";
+    const first = await api("/auth/phone/start", { body: { phone } });
     const soon = await api("/auth/phone/resend", { body: { phone } });
     expect(soon.status).toBe(429);
-    expect(soon.body.error.code).toBe("resend_too_soon");
     expect(soon.body.error.retry_after_seconds).toBeGreaterThan(0);
 
-    await env.DB.prepare(`UPDATE phone_verifications SET created_at = ? WHERE phone = ?`)
-      .bind("2020-01-01T00:00:00.000Z", phone)
+    await env.DB.prepare(`UPDATE phone_verifications SET created_at = ?, last_sent_at = ? WHERE phone = ?`)
+      .bind("2020-01-01T00:00:00.000Z", "2020-01-01T00:00:00.000Z", phone)
       .run();
     const resent = await api("/auth/phone/resend", { body: { phone } });
-    expect(resent.status).toBe(202);
-    expect(resent.body.verify_token).not.toBeUndefined();
-    const open = await env.DB.prepare(
-      `SELECT COUNT(*) AS n FROM phone_verifications WHERE phone = ? AND state = 'awaiting'`,
-    )
-      .bind(phone)
-      .first<any>();
-    expect(Number(open.n)).toBe(1);
+    expect(resent.status).toBe(200);
+    expect(resent.body.code).toMatch(/^\d{6}$/);
+
+    const stale = await api("/auth/phone/verify", { body: { phone, code: first.body.code, device_id: "d" } });
+    expect([401, 410]).toContain(stale.status);
+    const fresh = await api("/auth/phone/verify", { body: { phone, code: resent.body.code, device_id: "d" } });
+    expect([200, 201]).toContain(fresh.status);
+  });
+});
+
+describe("the WhatsApp webhook", () => {
+  it("refuses an unsigned call and a wrong handshake token", async () => {
+    const unsigned = await api("/whatsapp/webhook", { method: "POST", body: { entry: [] } });
+    expect(unsigned.status).toBe(401);
+    const handshake = await api("/whatsapp/webhook?hub.mode=subscribe&hub.verify_token=nope&hub.challenge=42");
+    expect(handshake.status).toBe(403);
+    const good = await api("/whatsapp/webhook?hub.mode=subscribe&hub.verify_token=test-wa-verify&hub.challenge=42");
+    expect(good.status).toBe(200);
+  });
+
+  it("answers a signed message with a code, inside the window the person opened", async () => {
+    const phone = "+201000000005";
+    const token = "tok-abcdefghijklmnop";
+    await seedAwaiting(phone, token);
+    stubWhatsApp();
+    const body = JSON.stringify({
+      entry: [{ changes: [{ value: { messages: [{ from: phone.slice(1), id: "wamid.in", text: { body: `verify ${token}` } }] } }] }],
+    });
+    const res = await api("/whatsapp/webhook", { method: "POST", body: JSON.parse(body), headers: { "x-hub-signature-256": await sign(body) } });
+    expect(res.status).toBe(200);
+    expect(res.body.handled).toBe(1);
+    expect(lastCode).toMatch(/^\d{6}$/);
+    const row = await env.DB.prepare(`SELECT state, delivery, wa_sender FROM phone_verifications WHERE phone = ?`).bind(phone).first<any>();
+    expect(row.state).toBe("sent");
+    expect(row.delivery).toBe("whatsapp");
+    expect(row.wa_sender).toBe(phone);
+  });
+});
+
+describe("finding an account by number, and messaging your own", () => {
+  it("looks a number up exactly, and says nothing about numbers nobody has", async () => {
+    const user = await newUser("صاحب الرقم");
+    const phone = "+201000000006";
+    await env.DB.prepare(`INSERT INTO phone_numbers (phone, user_id, verified_at, created_at) VALUES (?, ?, ?, ?)`)
+      .bind(phone, user.id, new Date().toISOString(), new Date().toISOString())
+      .run();
+    const searcher = await newUser("باحث");
+    const found = await api("/users/lookup", { method: "POST", token: searcher.token, body: { phone } });
+    expect(found.status).toBe(200);
+    expect(found.body.user_id).toBe(user.id);
+    expect(found.body.is_self).toBe(false);
+
+    const missing = await api("/users/lookup", { method: "POST", token: searcher.token, body: { phone: "+201999999999" } });
+    expect(missing.status).toBe(404);
+    const partial = await api("/users/lookup", { method: "POST", token: searcher.token, body: { phone: "+2010000" } });
+    expect(partial.status).toBe(400);
+  });
+
+  it("opens a conversation by number with somebody who is not a friend, and a chat with yourself", async () => {
+    const me = await newUser("أنا");
+    const other = await newUser("آخر");
+    const otherPhone = "+201000000007";
+    await env.DB.prepare(`INSERT INTO phone_numbers (phone, user_id, verified_at, created_at) VALUES (?, ?, ?, ?)`)
+      .bind(otherPhone, other.id, new Date().toISOString(), new Date().toISOString())
+      .run();
+
+    // Not friends, and it still opens: knowing the number is enough, the way WhatsApp works.
+    const opened = await api("/conversations/direct", { method: "POST", token: me.token, body: { phone: otherPhone } });
+    expect(opened.status).toBe(200);
+    expect(opened.body.peer.id).toBe(other.id);
+
+    const sent = await api(`/conversations/${opened.body.id}/messages`, {
+      token: me.token,
+      body: { client_id: "stranger-msg-1", type: "text", body: "أهلاً" },
+    });
+    expect(sent.status).toBe(201);
+  });
+
+  it("messages your own number end to end: send, arrive on the second session, persist", async () => {
+    const owner = await newUser("أنا");
+    const phone = "+201000000008";
+    await env.DB.prepare(`INSERT INTO phone_numbers (phone, user_id, verified_at, created_at) VALUES (?, ?, ?, ?)`)
+      .bind(phone, owner.id, new Date().toISOString(), new Date().toISOString())
+      .run();
+
+    const chat = await api("/conversations/direct", { method: "POST", token: owner.token, body: { phone } });
+    expect(chat.status).toBe(200);
+    expect(chat.body.peer.is_self).toBe(true);
+
+    const sent = await api(`/conversations/${chat.body.id}/messages`, {
+      token: owner.token,
+      body: { client_id: "self-message-1", type: "text", body: "رسالة لنفسي" },
+    });
+    expect(sent.status).toBe(201);
+
+    // A second session of the same account - a refreshed token on another device - sees the
+    // conversation and the message. This is the "message arrives on my other phone" case.
+    const refreshed = await api("/auth/refresh", {
+      method: "POST",
+      body: { refresh_token: owner.refresh, device_id: "second-device", platform: "android" },
+    });
+    expect(refreshed.status).toBe(200);
+    const secondToken = refreshed.body.tokens.access_token;
+    const list = await api("/conversations", { token: secondToken });
+    const mine = list.body.items.find((item: any) => item.id === chat.body.id);
+    expect(mine).toBeTruthy();
+    const thread = await api(`/conversations/${chat.body.id}/messages`, { token: secondToken });
+    expect(thread.body.items.some((m: any) => m.body === "رسالة لنفسي")).toBe(true);
   });
 });

@@ -430,13 +430,43 @@ async function requireMember(c: Context<App>, conversationId: string) {
   return { user, member, conversation };
 }
 
+/**
+ * Open a chat with somebody, by id or by their verified number.
+ *
+ * Deliberately **not** friends-only. This app is modelled on WhatsApp, where knowing somebody's number
+ * is enough to message them, and a "+" that refuses until a request has been accepted and approved
+ * leaves two controls in the client that mean nothing. Friendship stays a separate, explicit thing
+ * (a label and a filter), and blocking is the control that actually stops a conversation.
+ *
+ * A chat with yourself is allowed: it is a real conversation with one member, which is how a person
+ * messages their own number and sees it arrive on their other device.
+ */
 chat.post("/conversations/direct", requireAuth, async (c) => {
   const { user } = auth(c);
-  const body = await parseJson(c, z.object({ user_id: z.string().max(40) }));
-  if (body.user_id === user.id) throw errors.validation({ user_id: "Cannot open a chat with yourself." });
-  if (!(await areFriends(c.env, user.id, body.user_id))) throw errors.forbidden("You can only message accepted friends.");
-  if (await isBlockedEitherWay(c.env, user.id, body.user_id)) throw errors.forbidden("Not available.");
-  const id = await ensureDirectConversation(c.env, user.id, body.user_id);
+  const body = await parseJson(
+    c,
+    z.object({
+      user_id: z.string().max(40).optional(),
+      phone: z
+        .string()
+        .trim()
+        .regex(/^\+[1-9]\d{7,14}$/, "A phone number in E.164 form, like +201041688525.")
+        .optional(),
+    }),
+  );
+  let peerId = body.user_id ?? null;
+  if (!peerId && body.phone) {
+    const owner = await c.env.DB.prepare(`SELECT user_id FROM phone_numbers WHERE phone = ?`)
+      .bind(body.phone)
+      .first<{ user_id: string }>();
+    if (!owner) throw errors.notFound("No account has that number.");
+    peerId = owner.user_id;
+  }
+  if (!peerId) throw errors.validation({ user_id: "Send a user_id or a phone number." });
+  const peer = await c.env.DB.prepare(`SELECT id, is_suspended FROM users WHERE id = ?`).bind(peerId).first<any>();
+  if (!peer || peer.is_suspended === 1) throw errors.notFound("No account has that number.");
+  if (peerId !== user.id && (await isBlockedEitherWay(c.env, user.id, peerId))) throw errors.forbidden("Not available.");
+  const id = await ensureDirectConversation(c.env, user.id, peerId);
   return c.json(await conversationView(c, id));
 });
 
@@ -654,7 +684,10 @@ async function directPeer(c: Context<App>, conversationId: string, userId: strin
   )
     .bind(conversationId, userId)
     .first<{ user_id: string }>();
-  return row ? publicUser(c, c.env, row.user_id) : null;
+  if (row) return publicUser(c, c.env, row.user_id);
+  // No other member: this is the chat with yourself, and the peer is you. `is_self` says so, because
+  // the app draws that thread differently (it does not offer "block" or "call" on your own name).
+  return publicUser(c, c.env, userId, { is_self: true });
 }
 
 async function groupSummary(c: Context<App>, groupId: string | null) {
@@ -1061,10 +1094,10 @@ chat.post("/conversations/:id/messages", requireAuth, async (c) => {
     const peer = await c.env.DB.prepare(`SELECT user_id FROM conversation_members WHERE conversation_id = ? AND user_id != ?`)
       .bind(conversation.id, user.id)
       .first<{ user_id: string }>();
-    if (!peer) throw errors.notFound();
-    if (await isBlockedEitherWay(c.env, user.id, peer.user_id)) throw errors.forbidden("Not available.");
-    if (!(await areFriends(c.env, user.id, peer.user_id))) {
-      throw errors.forbidden("You can only message accepted friends.");
+    // No peer means this is the chat with yourself: there is nobody to be blocked by, and nothing to
+    // be friends with, so the checks that protect a conversation with another person do not apply.
+    if (peer) {
+      if (await isBlockedEitherWay(c.env, user.id, peer.user_id)) throw errors.forbidden("Not available.");
     }
   }
   // `image_once` / `video_once` are `image` / `video` with the seal set. The flag is derived here so

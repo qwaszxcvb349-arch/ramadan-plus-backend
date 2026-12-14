@@ -274,6 +274,19 @@ no payment method still gets that allowance).
     "instructions_ar": "افتح واتساب من الزرار، وابعت الرسالة اللي مكتوبة زي ما هي. هيجيلك الرمز على نفس المحادثة."
   }
   ```
+  **With no business number configured, the code comes back in the body instead** (`200`):
+  ```json
+  { "status": "code_undelivered", "code": "123456", "test": true, "phone": "+201041688525",
+    "expires_at": "2026-12-13T19:10:00.000Z", "resend_after_seconds": 60,
+    "note_ar": "مفيش رقم واتساب للأرقام لسه، فالرمز ظاهر هنا على الشاشة. الحساب حقيقي والرسايل بتتحفظ." }
+  ```
+  The account it creates is a **real** account - a real user row, a real session, real messages - and
+  `POST /auth/phone/verify` takes that code through the same path as a delivered one. The only
+  provisional thing is the delivery: the code is read off the screen instead of received. The server
+  records that in `phone_verifications.delivery` (`screen` vs `whatsapp`), a column nothing else
+  trusts; nothing anywhere claims a message was delivered. A sender that exists but fails is still a
+  real error, and answers `502 sms_delivery_failed`.
+
   **Nothing is sent by this call.** The app opens `wa_link` (or copies `prefilled_text` into a chat
   with `whatsapp_number`); the person sends it. The token lives 15 minutes and is stored only as a
   hash. `503 whatsapp_not_configured` means the deployment has no business number yet - no link, no
@@ -658,7 +671,18 @@ non-member gets `404` from all of them, so the routes never confirm that a group
 
 ### Conversations
 
-- `POST /conversations/direct` `{ "user_id": "..." }` → `200 Conversation` (idempotent; `403` unless accepted friends).
+- `POST /conversations/direct` `{ "user_id": "..." }` **or** `{ "phone": "+20..." }` → `200 Conversation`
+  (idempotent). **Friendship is not required**: knowing somebody's number is enough to start a chat,
+  the way WhatsApp works, and a block is the control that stops it (`403`). Friendship stays a
+  separate label and filter, so the client has no control that means nothing. A phone number that no
+  verified account owns answers `404`, the same as a blocked one, so the route cannot be used to
+  learn who is on the app.
+- **A chat with yourself works.** `{ "phone": "<your own number>" }` (or your own `user_id`) returns a
+  real direct conversation with one member, `peer.is_self: true`, and messages sent in it persist and
+  reach your other sessions - that is what "message your own number" means.
+- `POST /users/lookup` `{ "phone": "+20..." }` → `200 { "user_id", "display_name", "is_self",
+  "is_friend" }` for an exact match on a verified number, `404` when nobody owns it. Exact match only,
+  no prefix or partial search, so it cannot be walked to enumerate numbers.
 - `POST /conversations/group` `{ "group_id": "..." }` → `200 Conversation` (members only).
 - `GET /conversations?cursor=` → list ordered by `last_message_at` desc, each with `last_message` (trimmed), `unread_count`, `peer` (for direct) or `group` (for group).
 - `GET /conversations/{conversation_id}` → `Conversation` with members.

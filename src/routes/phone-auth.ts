@@ -83,6 +83,39 @@ export function waLink(number: string, token: string): string {
   return `https://wa.me/${number}?text=${text}`;
 }
 
+/**
+ * A code that is shown on the screen instead of being sent.
+ *
+ * This exists because the alternative is that nobody can create an account at all until a WhatsApp
+ * business number exists. The code is generated, hashed and stored exactly like a delivered one, and
+ * `POST /auth/phone/verify` accepts it through the same path - the account is a real account. What is
+ * *not* real is the delivery, and `delivery: 'screen'` records that so no later code can mistake it
+ * for proof that a message arrived.
+ */
+async function issueOnScreen(c: any, phone: string, purpose: "signup" | "change", userId: string | null) {
+  const code = newCode();
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + CODE_TTL_SECONDS * 1000).toISOString();
+  await c.env.DB.prepare(
+    `INSERT INTO phone_verifications (id, phone, purpose, user_id, state, verify_token_hash, code_hash,
+                                      created_at, expires_at, last_sent_at, sends, delivery)
+     VALUES (?, ?, ?, ?, 'sent', ?, ?, ?, ?, ?, 1, 'screen')`,
+  )
+    .bind(
+      `pv-${randomToken(8)}`,
+      phone,
+      purpose,
+      userId,
+      await hashToken(c.env, randomToken(8)),
+      await hashCode(c.env, phone, code),
+      now.toISOString(),
+      expiresAt,
+      now.toISOString(),
+    )
+    .run();
+  return { code, expires_at: expiresAt };
+}
+
 /** A fresh pending verification, and the link that will make it real. */
 async function createPending(c: any, phone: string, purpose: "signup" | "change", userId: string | null) {
   const token = randomToken(24);
@@ -110,10 +143,20 @@ phoneRoutes.post("/phone/start", async (c) => {
   await enforceRateLimit(c.env, "phone-start-number", body.phone, 5, 3600);
   const number = whatsappNumber(c.env);
   if (!number) {
-    throw new ApiError(
-      "whatsapp_not_configured",
-      503,
-      "The server has no WhatsApp number to verify with yet, so there is no code to send and nothing is waiting.",
+    // No transport yet: the code is shown on the screen instead of pretending to be sent. The
+    // account it creates is real; only the delivery is provisional, and the response says so.
+    const shown = await issueOnScreen(c, body.phone, "signup", null);
+    return c.json(
+      {
+        status: "code_undelivered",
+        code: shown.code,
+        test: true,
+        phone: body.phone,
+        expires_at: shown.expires_at,
+        resend_after_seconds: RESEND_COOLDOWN_SECONDS,
+        note_ar: "مفيش رقم واتساب للأرقام لسه، فالرمز ظاهر هنا على الشاشة. الحساب حقيقي والرسايل بتتحفظ.",
+      },
+      200,
     );
   }
   const pending = await createPending(c, body.phone, "signup", null);
@@ -215,9 +258,6 @@ phoneRoutes.post("/phone/resend", async (c) => {
   const body = await parseJson(c, z.object({ phone: phoneSchema }));
   await enforceRateLimit(c.env, "phone-resend-number", body.phone, 5, 3600);
   const number = whatsappNumber(c.env);
-  if (!number) {
-    throw new ApiError("whatsapp_not_configured", 503, "The server has no WhatsApp number to verify with yet.");
-  }
   const row = await c.env.DB.prepare(
     `SELECT * FROM phone_verifications WHERE phone = ? AND purpose = 'signup' AND consumed_at IS NULL
       ORDER BY created_at DESC LIMIT 1`,
@@ -235,6 +275,13 @@ phoneRoutes.post("/phone/resend", async (c) => {
     throw new ApiError("resend_limit_reached", 429, "That number has had its codes for now. Try again later.");
   }
   await c.env.DB.prepare(`UPDATE phone_verifications SET state = 'expired' WHERE id = ?`).bind(row.id).run();
+  if (!number) {
+    const shown = await issueOnScreen(c, body.phone, "signup", null);
+    return c.json(
+      { status: "code_undelivered", code: shown.code, test: true, phone: body.phone, expires_at: shown.expires_at, resend_after_seconds: RESEND_COOLDOWN_SECONDS },
+      200,
+    );
+  }
   const pending = await createPending(c, body.phone, "signup", null);
   return c.json(
     {

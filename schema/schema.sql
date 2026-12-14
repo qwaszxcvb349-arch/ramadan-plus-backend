@@ -981,7 +981,11 @@ CREATE TABLE IF NOT EXISTS phone_verifications (
   last_sent_at      TEXT,
   consumed_at       TEXT,
   wa_sender         TEXT,
-  delivery_error    TEXT
+  delivery_error    TEXT,
+  -- 'whatsapp' when a transport delivered it, 'screen' when it was shown because no transport
+  -- exists. Nothing trusts this field to mean the number was proven; it only says how the code
+  -- reached the person.
+  delivery          TEXT NOT NULL DEFAULT 'whatsapp'
 );
 CREATE INDEX IF NOT EXISTS ix_phone_verifications_lookup ON phone_verifications(phone, purpose, created_at DESC);
 CREATE INDEX IF NOT EXISTS ix_phone_verifications_state ON phone_verifications(state, created_at DESC);

@@ -48,13 +48,20 @@ export async function ensureDirectConversation(env: Env, a: string, b: string): 
   if (existing) return existing.id;
   const id = newId();
   const now = nowIso();
+  // A chat with yourself is one member row, not two: the pair key collapses to one id, and inserting
+  // the same member twice would fail the primary key. It is a real conversation - it holds messages
+  // and it shows up in the list - which is what makes "message your own number" work end to end.
+  const members = a === b ? [x] : [x, y];
   await env.DB.batch([
     env.DB.prepare(`INSERT INTO conversations (id, type, group_id, direct_key, created_at) VALUES (?, 'direct', NULL, ?, ?)`)
       .bind(id, key, now),
-    env.DB.prepare(`INSERT INTO conversation_members (conversation_id, user_id, role, joined_at) VALUES (?, ?, 'member', ?)`)
-      .bind(id, x, now),
-    env.DB.prepare(`INSERT INTO conversation_members (conversation_id, user_id, role, joined_at) VALUES (?, ?, 'member', ?)`)
-      .bind(id, y, now),
+    ...members.map((memberId) =>
+      env.DB.prepare(`INSERT INTO conversation_members (conversation_id, user_id, role, joined_at) VALUES (?, ?, 'member', ?)`).bind(
+        id,
+        memberId,
+        now,
+      ),
+    ),
   ]);
   return id;
 }

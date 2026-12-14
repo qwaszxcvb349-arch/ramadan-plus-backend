@@ -41,6 +41,40 @@ social.get("/users/search", requireAuth, async (c) => {
   return c.json({ items, next_cursor: null });
 });
 
+/**
+ * Find an account by its verified phone number, exactly.
+ *
+ * Exact match only: no prefix search, no partial, nothing that could be walked to find out who has
+ * an account. A number nobody has verified answers 404, and so does a number belonging to somebody
+ * who blocked the caller - the answer is the same either way, so the route cannot be used to learn
+ * whether a given number is on the app or merely blocked.
+ */
+social.post("/users/lookup", requireAuth, async (c) => {
+  const { user } = auth(c);
+  await enforceRateLimit(c.env, "user-lookup", user.id, 30, 60);
+  const body = await parseJson(
+    c,
+    z.object({ phone: z.string().trim().regex(/^\+[1-9]\d{7,14}$/, "A phone number in E.164 form, like +201041688525.") }),
+  );
+  const row = await c.env.DB.prepare(
+    `SELECT pn.user_id, u.display_name, u.is_suspended
+       FROM phone_numbers pn JOIN users u ON u.id = pn.user_id
+      WHERE pn.phone = ?`,
+  )
+    .bind(body.phone)
+    .first<{ user_id: string; display_name: string; is_suspended: number }>();
+  if (!row || row.is_suspended === 1) throw errors.notFound("No account has that number.");
+  if (row.user_id !== user.id && (await isBlockedEitherWay(c.env, user.id, row.user_id))) {
+    throw errors.notFound("No account has that number.");
+  }
+  return c.json({
+    user_id: row.user_id,
+    display_name: row.display_name,
+    is_self: row.user_id === user.id,
+    is_friend: row.user_id === user.id ? false : await areFriends(c.env, user.id, row.user_id),
+  });
+});
+
 social.get("/users/:userId", requireAuth, async (c) => {
   const { user } = auth(c);
   const targetId = c.req.param("userId");

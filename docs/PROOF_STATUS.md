@@ -71,6 +71,8 @@ A test suite passing is not a substitute for a live call, and this file never pr
 | phone sign-in: start, webhook, verify, resend | sandbox | 9 tests with a stubbed Cloud API: the link, the signed webhook minting a code, verification opening a session, the same number signing in twice as one account, a mismatched sender refused, five wrong guesses, an expired code, the resend cooldown |
 | phone sign-in: the routes on the deployed worker | live | `POST /auth/phone/start` → 503 `whatsapp_not_configured` with nothing stored; the webhook → 401 `invalid_signature` unsigned and 403 on a wrong handshake token; a non-E.164 number → 400 with the E.164 message. Version db5cd53f, migration 0034 applied |
 | phone sign-in: a real code reaching a real phone | **not proven** | needs a Meta business number and an app; the Cloud API calls in the tests are stubbed |
+| phone sign-in: a code on the screen when no sender exists | sandbox | 200 `code_undelivered` with the code and `test: true`, stored hashed with `delivery: 'screen'`, and verify opens a real session with it |
+| finding an account by verified number, and messaging your own | sandbox | exact lookup 200/404, a direct conversation with a non-friend opens, and a self-chat message persists and is read by a refreshed second session |
 | phone sign-in: the webhook's signature check | sandbox | an unsigned webhook is refused with 401 and mints nothing |
 
 Anything not in this table has not been claimed anywhere.

@@ -2,12 +2,19 @@ import { describe, expect, it } from "vitest";
 import { api, befriend, newUser, setUsername } from "./helpers";
 
 describe("security: conversation access", () => {
-  it("rejects a direct conversation with someone who is not a friend", async () => {
+  it("opens a direct conversation with somebody who is not a friend, and refuses a blocked one", async () => {
+    // Knowing a number is enough to start a chat, the way WhatsApp works; a block is the control
+    // that stops it. Friendship stays a separate, explicit label.
     const a = await newUser("أ");
     const b = await newUser("ب");
-    const res = await api("/conversations/direct", { token: a.token, body: { user_id: b.id } });
-    expect(res.status).toBe(403);
-    expect(res.body.error.code).toBe("forbidden");
+    const open = await api("/conversations/direct", { token: a.token, body: { user_id: b.id } });
+    expect(open.status).toBe(200);
+    expect(open.body.peer.id).toBe(b.id);
+
+    await api("/blocks", { method: "POST", token: b.token, body: { user_id: a.id } });
+    const blocked = await api("/conversations/direct", { token: a.token, body: { user_id: b.id } });
+    expect(blocked.status).toBe(403);
+    expect(blocked.body.error.code).toBe("forbidden");
   });
 
   it("hides a conversation from a user who is not a member", async () => {
