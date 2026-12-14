@@ -36,11 +36,6 @@ tag = "v2"
 new_sqlite_classes = ["CallRelay"]
 
 [vars]
-# Only the test environment holds this; production gets it as a Worker secret or not at all.
-TEST_ACCOUNT_SECRET = "test-admin-key"
-MEDIA_MAX_DOCUMENT_BYTES = "10485760"
-MEDIA_TOTAL_CEILING_BYTES = "1073741824"
-MEDIA_USER_QUOTA_BYTES = "52428800"
 # Counters in D1 in the tests: the test runtime starts a fresh Cache API per request, so a counter
 # kept there would read 1 every time and the limits would never fire.
 RATE_LIMIT_STORE = "d1"
@@ -51,16 +46,36 @@ PBKDF2_ITERATIONS = "100000"
 ASSISTANT_DAILY_LIMIT = "30"
 # A model the shared Groq key actually has access to. llama-3.3-70b-versatile is not on it.
 ASSISTANT_MODEL = "qwen/qwen3.8-27b"
+# Left empty on purpose. The provider answered model_not_found for llama-3.3-70b-versatile on this
+# account, so a fallback here would be a second guaranteed failure. Fill it with a model the key
+# actually serves, and only then.
+ASSISTANT_MODEL_FALLBACK = ""
 # One budget for the whole service, because the model key is shared with ARTEMIS.
 ASSISTANT_GLOBAL_DAILY_LIMIT = "200"
 MEDIA_MAX_IMAGE_BYTES = "8388608"
 MEDIA_MAX_VOICE_BYTES = "5242880"
 MEDIA_MAX_STICKER_BYTES = "1048576"
+MEDIA_MAX_VIDEO_BYTES = "26214400"
+# Documents: 10 MB per file and 50 MB per account, with a 1 GB wall for the whole project.
+MEDIA_MAX_DOCUMENT_BYTES = "10485760"
+MEDIA_TOTAL_CEILING_BYTES = "1073741824"
+MEDIA_USER_QUOTA_BYTES = "52428800"
+# The one account allowed to read the report queue. Empty means the queue is disabled and the routes
+# say so. The app side fills this with the owner's user id at deploy time.
+REPORTS_OWNER_USER_ID = ""
+# When set, a sign-up that presents it is marked a test account and the admin routes exist.
+# The deploy config leaves it empty; production gets it as a Worker secret, never from this file.
+TEST_ACCOUNT_SECRET = "test-admin-key"
 # GOOGLE_CLIENT_ID, JWT_SECRET and GROQ_API_KEY are Worker secrets:
 #   wrangler secret put GOOGLE_CLIENT_ID
 #   wrangler secret put JWT_SECRET
 #   wrangler secret put GROQ_API_KEY
 # Never put them in this file or in the repo.
+
+# Cloudflare stamps every deploy with a version id; /v1/health reports it so a report of a bad
+# response can be tied to the code that produced it.
+[version_metadata]
+binding = "CF_VERSION_METADATA"
 
 [observability]
 enabled = true
@@ -68,4 +83,4 @@ enabled = true
 # The daily status cleanup. Free plan: cron triggers cost nothing, and one run a day is all the
 # 24-hour life needs, because expiry itself is a comparison on every read.
 [triggers]
-crons = ["0 3 * * *"]
+crons = ["0 3 * * *", "*/10 * * * *"]

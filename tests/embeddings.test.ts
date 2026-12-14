@@ -131,6 +131,9 @@ describe("deployment configuration", () => {
         .filter((line) => !line.startsWith("# Counters in D1 in the tests"))
         .filter((line) => !line.startsWith("# kept there would read"))
         .filter((line) => !line.startsWith('RATE_LIMIT_STORE = "d1"'))
+        // The test environment sets an admin key so the routes can be exercised; production holds
+        // it as a Worker secret and leaves the variable empty.
+        .filter((line) => !line.startsWith("TEST_ACCOUNT_SECRET = "))
         .filter((line) => !line.startsWith("# Generated from wrangler.toml") && !line.startsWith("# external AI worker"))
         .filter((line) => !line.startsWith("# call fails rather than billing") && !line.startsWith("# Workers AI, used only"))
         .filter((line) => !line.startsWith("# tests/config.test.ts fails"))

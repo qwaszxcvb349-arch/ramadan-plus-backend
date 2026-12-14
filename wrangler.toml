@@ -62,6 +62,9 @@ MEDIA_USER_QUOTA_BYTES = "52428800"
 # The one account allowed to read the report queue. Empty means the queue is disabled and the routes
 # say so. The app side fills this with the owner's user id at deploy time.
 REPORTS_OWNER_USER_ID = ""
+# When set, a sign-up that presents it is marked a test account and the admin routes exist.
+# The deploy config leaves it empty; production gets it as a Worker secret, never from this file.
+TEST_ACCOUNT_SECRET = ""
 # GOOGLE_CLIENT_ID, JWT_SECRET and GROQ_API_KEY are Worker secrets:
 #   wrangler secret put GOOGLE_CLIENT_ID
 #   wrangler secret put JWT_SECRET
