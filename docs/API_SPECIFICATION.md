@@ -696,6 +696,31 @@ non-member gets `404` from all of them, so the routes never confirm that a group
 - `POST /users/lookup` `{ "phone": "+20..." }` → `200 { "user_id", "display_name", "is_self",
   "is_friend" }` for an exact match on a verified number, `404` when nobody owns it. Exact match only,
   no prefix or partial search, so it cannot be walked to enumerate numbers.
+- `POST /contacts/match` `{ "phones": ["+20...", ...] }` → which of an address book's numbers have
+  accounts. Up to **300 numbers per call**, and **6 calls a minute per user** (a ceiling of 1,800
+  numbers a minute: one sync for a full address book, room for a re-sync and retries, and still far
+  too slow to walk a number space). Plain numbers, never hashes - a SHA-256 of an E.164 number is
+  reversible by enumerating the number space, and the client holds the plain number anyway.
+  ```json
+  {
+    "checked": 3,
+    "matched": 2,
+    "matches": [
+      { "phone": "+201041688525", "user_id": "usr_...", "display_name": "أحمد",
+        "is_self": false, "is_friend": true }
+    ],
+    "rejected": [{ "index": 1, "reason": "not_e164" }],
+    "rejected_count": 1
+  }
+  ```
+  - Each entry is validated on its own against `^\+[1-9]\d{7,14}$`. A bad entry is listed in
+    `rejected` by its index in the submitted array and the rest of the call still answers; only an
+    empty list or more than 300 numbers fails the whole request with `400`.
+  - `matches` follows the order of the request, so the client can map back by position.
+  - A number nobody owns is **absent** from `matches`, never a null row and never an error. A blocked
+    pair answers the same way, exactly as `POST /users/lookup` does.
+  - A duplicate number is not an error: it is checked once and `checked` counts distinct numbers.
+  - A suspended account never matches. Your own number matches you, with `is_self: true`.
 - `POST /conversations/group` `{ "group_id": "..." }` → `200 Conversation` (members only).
 - `GET /conversations?cursor=` → list ordered by `last_message_at` desc, each with `last_message` (trimmed), `unread_count`, `peer` (for direct) or `group` (for group).
 - `GET /conversations/{conversation_id}` → `Conversation` with members.

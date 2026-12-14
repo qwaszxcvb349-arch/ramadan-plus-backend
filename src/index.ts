@@ -26,6 +26,7 @@ import { purgeExpiredMessages, purgeExpiredPins, purgeExpiredViewOnce } from "./
 import pushRoutes from "./routes/push";
 import channelRoutes, { channelLandingPage } from "./routes/channels";
 import adminRoutes from "./routes/admin";
+import contactsRoutes from "./routes/contacts";
 import { purgeExpiredStatuses } from "./routes/statuses";
 import { getPointsSummary } from "./domain/points";
 import { DEED_BY_ID } from "./domain/deeds";
@@ -71,6 +72,7 @@ app.route("/v1/auth", authRoutes);
 app.route("/v1/auth", phoneAuthRoutes);
 // Test-account housekeeping. Absent unless the worker holds TEST_ACCOUNT_SECRET.
 app.route("/v1", adminRoutes);
+app.route("/v1", contactsRoutes);
 // The Cloud API webhook: the inbound half of phone sign-in, and the only part that is free.
 app.route("/v1", whatsappRoutes);
 app.route("/v1", meRoutes);
