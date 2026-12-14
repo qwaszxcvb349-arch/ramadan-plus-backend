@@ -238,7 +238,11 @@ phoneRoutes.post("/phone/start", async (c) => {
         phone: body.phone,
         expires_at: shown.expires_at,
         resend_after_seconds: RESEND_COOLDOWN_SECONDS,
-        note_ar: "مفيش رقم واتساب للأرقام لسه، فالرمز ظاهر هنا على الشاشة. الحساب حقيقي والرسايل بتتحفظ.",
+        delivery: "screen",
+        note_ar:
+          "الرمز ده مؤقت وظاهر هنا على الشاشة، ومتبعتش لا على واتساب ولا على إيميل - لسه مفيش خدمة إرسال متوصّلة. اكتبه زي ما هو عشان تكمل. حسابك حقيقي والرسايل بتتحفظ.",
+        note_en:
+          "This is a temporary code shown on the screen. It was not sent to you by WhatsApp or email, because no sender is connected yet. Type it as it is to continue. The account is real and your messages are kept.",
       },
       200,
     );
@@ -383,7 +387,19 @@ phoneRoutes.post("/phone/resend", async (c) => {
   if (!number) {
     const shown = await issueOnScreen(c, body.phone, "signup", null);
     return c.json(
-      { status: "code_undelivered", code: shown.code, test: true, phone: body.phone, expires_at: shown.expires_at, resend_after_seconds: RESEND_COOLDOWN_SECONDS },
+      {
+        status: "code_undelivered",
+        code: shown.code,
+        test: true,
+        phone: body.phone,
+        expires_at: shown.expires_at,
+        resend_after_seconds: RESEND_COOLDOWN_SECONDS,
+        delivery: "screen",
+        note_ar:
+          "الرمز ده مؤقت وظاهر هنا على الشاشة، ومتبعتش لا على واتساب ولا على إيميل - لسه مفيش خدمة إرسال متوصّلة. اكتبه زي ما هو عشان تكمل. حسابك حقيقي والرسايل بتتحفظ.",
+        note_en:
+          "This is a temporary code shown on the screen. It was not sent to you by WhatsApp or email, because no sender is connected yet. Type it as it is to continue. The account is real and your messages are kept.",
+      },
       200,
     );
   }

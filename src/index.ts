@@ -37,8 +37,18 @@ const app = new Hono<App>();
 
 app.onError((err, c) => errorResponse(c, err));
 
+// Which build is answering matters: a report of "it says 503" is unusable if nobody can tell the
+// running code apart from the last deploy. The commit comes from the deploy, the version id from
+// Cloudflare itself, and neither is ever absent in a way that could be mistaken for a build name.
 app.get("/v1/health", (c) =>
-  c.json({ status: "ok", version: "1.0.0", time: new Date().toISOString(), environment: c.env.ENVIRONMENT }),
+  c.json({
+    status: "ok",
+    version: "1.0.0",
+    commit: c.env.COMMIT_SHA ?? "unknown",
+    worker_version: c.env.CF_VERSION_METADATA?.id ?? null,
+    time: new Date().toISOString(),
+    environment: c.env.ENVIRONMENT,
+  }),
 );
 
 app.get("/v1/config", (c) =>

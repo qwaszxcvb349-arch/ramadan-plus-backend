@@ -8,6 +8,10 @@ export interface Env {
   /** The fallback relay for calls whose peers cannot reach each other. See durable/call-relay.ts. */
   CALL_RELAY: DurableObjectNamespace;
   ENVIRONMENT: string;
+  /** The commit this build came from, passed at deploy time. "unknown" when absent. */
+  COMMIT_SHA?: string;
+  /** Cloudflare's own identity for the running worker version, when the binding is present. */
+  CF_VERSION_METADATA?: { id: string; tag?: string; timestamp?: string };
   JWT_SECRET: string;
   GOOGLE_CLIENT_ID: string;
   GOOGLE_JWKS_URL?: string;
