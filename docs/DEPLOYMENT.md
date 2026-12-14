@@ -67,8 +67,11 @@ the hadith, and rewrites `corpus/SOURCES.md` with the counts it kept and dropped
 ```bash
 export CLOUDFLARE_API_TOKEN=...   # scoped token: Workers Scripts, D1, KV, Account Settings Read
 export CLOUDFLARE_ACCOUNT_ID=ae236b405c985104507afdd1bf593563
-npx wrangler deploy
+npx wrangler deploy --var "COMMIT_SHA:$(git rev-parse --short HEAD)"
 ```
+
+The `--var` matters: `/v1/health` reports that commit, and a deploy without it leaves the worker
+saying `"commit": "unknown"`, which is exactly the ambiguity the field exists to remove.
 
 ## Outstanding
 
