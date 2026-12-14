@@ -261,7 +261,20 @@ app gives the person a link, the person sends the word, and the reply happens in
 opened (the first 1,000 service messages per business number per month are free, and a business with
 no payment method still gets that allowance).
 
-- `POST /auth/phone/start` `{ "phone": "+201041688525" }` → `202`
+- `POST /auth/phone/start` `{ "phone": "+201041688525", "email": "you@example.com" }` → `202
+  { "status": "code_sent", "channel": "email", "phone", "email": "yo***@example.com", "expires_at",
+  "resend_after_seconds": 60 }`. **This is the path that works today**: the code goes to the email
+  address, and `verify` creates one account carrying both the phone (the identity you sign in with)
+  and the verified email (the address that received the code, and the recovery identity). The address
+  is masked in the response. If the sender rejects the message the answer is `502
+  email_delivery_failed` and nothing is stored.
+- The sender is **Brevo's free plan**: 300 emails a day, transactional included, no card ("The Free
+  plan is completely free forever. No credit card required, no time limit", Brevo's pricing help
+  page), and it verifies a single sender address, so codes can go to any recipient without owning a
+  domain. Resend is not usable here: without a verified domain it only delivers to your own account's
+  address. Configure `BREVO_API_KEY` and `EMAIL_FROM` (the verified sender).
+- Without an email or without a configured sender, the older shape still answers, and only then:
+  `POST /auth/phone/start` `{ "phone": "+201041688525" }` → `202`
   ```json
   {
     "status": "awaiting_whatsapp",

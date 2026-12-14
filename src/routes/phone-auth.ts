@@ -8,6 +8,7 @@ import { sha256Hex } from "../lib/crypto";
 import { createUser, issueTokens, serializeMe, upsertDevice } from "../lib/auth";
 import { enforceRateLimit } from "../lib/ratelimit";
 import { whatsappNumber } from "../lib/whatsapp";
+import { codeEmailText, emailConfigured, sendEmail } from "../lib/email";
 
 /**
  * Signing in with a phone number, over WhatsApp, without a payment method anywhere.
@@ -116,6 +117,53 @@ async function issueOnScreen(c: any, phone: string, purpose: "signup" | "change"
   return { code, expires_at: expiresAt };
 }
 
+/** A code that goes out by email. Returns why it failed rather than pretending. */
+async function issueByEmail(
+  c: any,
+  phone: string,
+  email: string,
+  purpose: "signup" | "change",
+  userId: string | null,
+): Promise<{ ok: true; expires_at: string } | { ok: false; failure: string; status?: number }> {
+  const code = newCode();
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + CODE_TTL_SECONDS * 1000).toISOString();
+  const sent = await sendEmail(c.env, {
+    to: email,
+    subject: "رمز التحقق — رمضان بلس",
+    text: codeEmailText(code, Math.round(CODE_TTL_SECONDS / 60)),
+  });
+  if (!sent.ok) return { ok: false, failure: sent.failure, status: sent.status };
+  await c.env.DB.prepare(
+    `INSERT INTO phone_verifications (id, phone, purpose, user_id, state, verify_token_hash, code_hash,
+                                      created_at, expires_at, last_sent_at, sends, delivery, delivery_target)
+     VALUES (?, ?, ?, ?, 'sent', ?, ?, ?, ?, ?, 1, 'email', ?)`,
+  )
+    .bind(
+      `pv-${randomToken(8)}`,
+      phone,
+      purpose,
+      userId,
+      await hashToken(c.env, randomToken(8)),
+      await hashCode(c.env, phone, code),
+      now.toISOString(),
+      expiresAt,
+      now.toISOString(),
+      email,
+    )
+    .run();
+  return { ok: true, expires_at: expiresAt };
+}
+
+/** 'ah***@gmail.com': enough for the person to recognise the address, useless to anybody else. */
+export function maskEmail(email: string): string {
+  const at = email.lastIndexOf("@");
+  if (at <= 0) return "***";
+  const local = email.slice(0, at);
+  const domain = email.slice(at + 1);
+  return `${local.slice(0, 2)}${"*".repeat(Math.max(1, local.length - 2))}@${domain}`;
+}
+
 /** A fresh pending verification, and the link that will make it real. */
 async function createPending(c: any, phone: string, purpose: "signup" | "change", userId: string | null) {
   const token = randomToken(24);
@@ -139,8 +187,34 @@ async function createPending(c: any, phone: string, purpose: "signup" | "change"
  */
 phoneRoutes.post("/phone/start", async (c) => {
   await enforceRateLimit(c.env, "phone-start-ip", clientIp(c), 10, 60);
-  const body = await parseJson(c, z.object({ phone: phoneSchema }));
+  const body = await parseJson(c, z.object({ phone: phoneSchema, email: z.string().trim().email().max(200).optional() }));
   await enforceRateLimit(c.env, "phone-start-number", body.phone, 5, 3600);
+
+  // The code goes to an email address when one is given and a sender exists. That is the identity
+  // Ahmed asked for: the phone is what you sign in with, the email is where the code lands, and one
+  // account serves both halves of the app.
+  if (body.email && emailConfigured(c.env)) {
+    const sent = await issueByEmail(c, body.phone, body.email, "signup", null);
+    if (sent.ok) {
+      return c.json(
+        {
+          status: "code_sent",
+          channel: "email",
+          phone: body.phone,
+          email: maskEmail(body.email),
+          expires_at: sent.expires_at,
+          resend_after_seconds: RESEND_COOLDOWN_SECONDS,
+        },
+        202,
+      );
+    }
+    if (sent.failure === "rejected") {
+      throw new ApiError("email_delivery_failed", 502, "The code could not be emailed to that address. Check it and try again.", {
+        status: sent.status ?? null,
+      });
+    }
+  }
+
   const number = whatsappNumber(c.env);
   if (!number) {
     // No transport yet: the code is shown on the screen instead of pretending to be sent. The
@@ -233,15 +307,36 @@ phoneRoutes.post("/phone/verify", async (c) => {
   const known = await c.env.DB.prepare(`SELECT user_id FROM phone_numbers WHERE phone = ?`)
     .bind(body.phone)
     .first<{ user_id: string }>();
+  // The address the code was emailed to, if it went by email. It is attached to the account below,
+  // which is the point of the whole shape: one account, phone as the identity, email for recovery.
+  const delivered = await c.env.DB.prepare(
+    `SELECT delivery, delivery_target FROM phone_verifications WHERE id = ?`,
+  )
+    .bind(row.id)
+    .first<{ delivery: string; delivery_target: string | null }>();
+  const email = delivered?.delivery === "email" ? delivered.delivery_target : null;
   let userId = known?.user_id ?? null;
   let created = false;
   if (!userId) {
-    const user = await createUser(c.env, { accountType: "anonymous", displayName: `عضو ${body.phone.slice(-4)}` });
+    const user = await createUser(c.env, {
+      accountType: email ? "email" : "anonymous",
+      displayName: `عضو ${body.phone.slice(-4)}`,
+      email: email ?? null,
+      emailVerified: Boolean(email),
+    });
     await c.env.DB.prepare(`INSERT INTO phone_numbers (phone, user_id, verified_at, created_at) VALUES (?, ?, ?, ?)`)
       .bind(body.phone, user.id, now, now)
       .run();
     userId = user.id;
     created = true;
+  }
+  // An address that arrives later is added to the same account rather than making a second one.
+  if (email) {
+    await c.env.DB.prepare(
+      `UPDATE users SET email = ?, email_verified = 1, account_type = 'email', updated_at = ? WHERE id = ? AND (email IS NULL OR email = ?)`,
+    )
+      .bind(email, now, userId, email)
+      .run();
   }
   const deviceId = await upsertDevice(c.env, userId, body.device_id, body.device_name, body.platform);
   const tokens = await issueTokens(c.env, userId, deviceId);

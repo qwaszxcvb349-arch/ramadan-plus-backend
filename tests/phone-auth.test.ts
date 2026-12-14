@@ -240,3 +240,71 @@ describe("finding an account by number, and messaging your own", () => {
     expect(thread.body.items.some((m: any) => m.body === "رسالة لنفسي")).toBe(true);
   });
 });
+
+describe("phone sign-in by email: one account, phone as the identity", () => {
+  let lastEmailCode = "";
+  let lastEmailTo = "";
+
+  function stubBrevo(reply = 201) {
+    fetchMock
+      .get("https://api.brevo.com")
+      .intercept({
+        path: "/v3/smtp/email",
+        method: "POST",
+        body: (raw: string) => {
+          const parsed = JSON.parse(String(raw));
+          lastEmailTo = parsed.to?.[0]?.email ?? "";
+          lastEmailCode = String(parsed.textContent ?? "").match(/\d{6}/)?.[0] ?? "";
+          return true;
+        },
+      })
+      .reply(reply, { messageId: "brevo.test" });
+  }
+
+  it("emails the code, masks the address, and creates one account with both identities", async () => {
+    const phone = "+201000000009";
+    const email = "ahmed@example.com";
+    stubBrevo();
+    const start = await api("/auth/phone/start", { body: { phone, email } });
+    expect(start.status).toBe(202);
+    expect(start.body.status).toBe("code_sent");
+    expect(start.body.channel).toBe("email");
+    expect(start.body.email).toBe("ah***@example.com");
+    expect(lastEmailTo).toBe(email);
+    expect(lastEmailCode).toMatch(/^\d{6}$/);
+
+    const row = await env.DB.prepare(`SELECT delivery, delivery_target FROM phone_verifications WHERE phone = ?`)
+      .bind(phone)
+      .first<any>();
+    expect(row.delivery).toBe("email");
+    expect(row.delivery_target).toBe(email);
+
+    const verified = await api("/auth/phone/verify", {
+      body: { phone, code: lastEmailCode, device_id: "dev-email", platform: "android" },
+    });
+    expect(verified.status).toBe(201);
+    expect(verified.body.user.email).toBe(email);
+    expect(verified.body.user.email_verified).toBe(true);
+    expect(verified.body.user.account_type).toBe("email");
+    const userId = verified.body.user.id;
+
+    // One account: the number and the address point at the same user, and a second sign-in does not
+    // make a second identity.
+    const owner = await env.DB.prepare(`SELECT user_id FROM phone_numbers WHERE phone = ?`).bind(phone).first<any>();
+    expect(owner.user_id).toBe(userId);
+    stubBrevo();
+    await api("/auth/phone/start", { body: { phone, email } });
+    const again = await api("/auth/phone/verify", { body: { phone, code: lastEmailCode, device_id: "dev-email-2" } });
+    expect(again.status).toBe(200);
+    expect(again.body.user.id).toBe(userId);
+  });
+
+  it("says the email could not be sent instead of claiming it was", async () => {
+    stubBrevo(500);
+    const res = await api("/auth/phone/start", { body: { phone: "+201000000010", email: "x@example.com" } });
+    expect(res.status).toBe(502);
+    expect(res.body.error.code).toBe("email_delivery_failed");
+    const row = await env.DB.prepare(`SELECT id FROM phone_verifications WHERE phone = ?`).bind("+201000000010").first();
+    expect(row).toBeNull();
+  });
+});

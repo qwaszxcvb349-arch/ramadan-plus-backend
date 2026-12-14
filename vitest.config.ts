@@ -38,6 +38,9 @@ export default defineWorkersConfig({
             WHATSAPP_ACCESS_TOKEN: "test-wa-token",
             WHATSAPP_APP_SECRET: "test-wa-secret",
             WHATSAPP_VERIFY_TOKEN: "test-wa-verify",
+            // Brevo's HTTP API, stubbed in the tests. Free plan: 300 emails a day, no card.
+            BREVO_API_KEY: "test-brevo-key",
+            EMAIL_FROM: "no-reply@ramadan-plus.test",
           },
         },
       },
