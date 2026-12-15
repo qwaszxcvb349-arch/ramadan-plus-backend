@@ -8,6 +8,7 @@ import { errors, nowIso, parseJson } from "../lib/http";
 import { newId } from "../lib/ids";
 import { enforceRateLimit } from "../lib/ratelimit";
 import { areFriends, isBlockedEitherWay } from "../lib/social";
+import { canSeeStatuses } from "../lib/status-visibility";
 import { deleteMedia } from "../lib/storage";
 
 /**
@@ -121,18 +122,17 @@ statusRoutes.get("/statuses", requireAuth, async (c) => {
       WHERE s.expires_at > ?2
         AND (
           s.user_id = ?1
-          OR (
+          OR EXISTS (
             -- A friendship is one row holding the pair in id order (friends has CHECK user_id <
             -- friend_id), so it has to be matched from either side.
-            EXISTS (
-              SELECT 1 FROM friends f
-               WHERE (f.user_id = ?1 AND f.friend_id = s.user_id)
-                  OR (f.friend_id = ?1 AND f.user_id = s.user_id)
-            )
-            AND NOT EXISTS (
-              SELECT 1 FROM blocks b
-               WHERE (b.user_id = ?1 AND b.blocked_id = s.user_id) OR (b.user_id = s.user_id AND b.blocked_id = ?1)
-            )
+            SELECT 1 FROM friends f
+             WHERE (f.user_id = ?1 AND f.friend_id = s.user_id)
+                OR (f.friend_id = ?1 AND f.user_id = s.user_id)
+          )
+          -- An allow list can name somebody who is not a friend, and that is the point of it.
+          OR EXISTS (
+            SELECT 1 FROM status_visibility_entries e
+             WHERE e.owner_id = s.user_id AND e.user_id = ?1 AND e.kind = 'allow'
           )
         )
       ORDER BY s.created_at DESC`,
@@ -140,8 +140,16 @@ statusRoutes.get("/statuses", requireAuth, async (c) => {
     .bind(user.id, now)
     .all<any>();
 
+  // One rule for every read: the same helper decides here, on a single author's page, and when a
+  // viewer tries to mark something seen.
+  const allowed = new Map<string, boolean>();
+  for (const row of rows.results ?? []) {
+    if (!allowed.has(row.user_id)) allowed.set(row.user_id, await canSeeStatuses(c.env, user.id, row.user_id));
+  }
+
   const byAuthor = new Map<string, { user_id: string; statuses: any[]; unseen_count: number }>();
   for (const row of rows.results ?? []) {
+    if (!allowed.get(row.user_id)) continue;
     let bucket = byAuthor.get(row.user_id);
     if (!bucket) {
       bucket = { user_id: row.user_id, statuses: [], unseen_count: 0 };
@@ -176,10 +184,9 @@ statusRoutes.get("/statuses", requireAuth, async (c) => {
 statusRoutes.get("/statuses/:userId", requireAuth, async (c) => {
   const { user } = auth(c);
   const target = c.req.param("userId");
-  if (target !== user.id) {
-    if (await isBlockedEitherWay(c.env, user.id, target)) throw errors.notFound();
-    if (!(await areFriends(c.env, user.id, target))) throw errors.notFound();
-  }
+  // Somebody outside an allow list, or excluded, or blocked, learns nothing: the same 404 a person
+  // who does not exist gets.
+  if (!(await canSeeStatuses(c.env, user.id, target))) throw errors.notFound();
   const rows = await c.env.DB.prepare(
     `SELECT s.id, s.user_id, s.kind, s.body, s.media_id, s.created_at, s.expires_at,
             (SELECT COUNT(*) FROM status_views v WHERE v.status_id = s.id) AS seen_count,
@@ -203,8 +210,7 @@ statusRoutes.post("/statuses/:statusId/seen", requireAuth, async (c) => {
     .first<{ id: string; user_id: string; expires_at: string }>();
   if (!row || row.expires_at <= nowIso()) throw errors.notFound();
   if (row.user_id !== user.id) {
-    if (await isBlockedEitherWay(c.env, user.id, row.user_id)) throw errors.notFound();
-    if (!(await areFriends(c.env, user.id, row.user_id))) throw errors.notFound();
+    if (!(await canSeeStatuses(c.env, user.id, row.user_id))) throw errors.notFound();
     await c.env.DB.prepare(
       `INSERT OR IGNORE INTO status_views (status_id, viewer_id, seen_at) VALUES (?, ?, ?)`,
     )
@@ -212,6 +218,67 @@ statusRoutes.post("/statuses/:statusId/seen", requireAuth, async (c) => {
       .run();
   }
   return c.body(null, 204);
+});
+
+/**
+ * Who saw one of my statuses, newest first.
+ *
+ * Owner only, and an expired status is gone as far as this route is concerned: the same 404 a
+ * status that never existed gets, so the sheet cannot be used to read somebody else's audience.
+ * Newest first because the sheet opens at the top and the interesting rows are the recent ones;
+ * paging is a keyset cursor on (seen_at, viewer_id), so a view arriving mid-page cannot make a row
+ * repeat or vanish.
+ */
+statusRoutes.get("/statuses/:statusId/viewers", requireAuth, async (c) => {
+  const { user } = auth(c);
+  const row = await c.env.DB.prepare(`SELECT id, user_id, expires_at FROM statuses WHERE id = ?`)
+    .bind(c.req.param("statusId"))
+    .first<{ id: string; user_id: string; expires_at: string }>();
+  if (!row || row.user_id !== user.id || row.expires_at <= nowIso()) throw errors.notFound();
+
+  const limit = Math.min(Math.max(Number(c.req.query("limit") ?? 50) || 50, 1), 200);
+  const cursor = c.req.query("cursor");
+  let after: { seen_at: string; viewer_id: string } | null = null;
+  if (cursor) {
+    try {
+      const decoded = JSON.parse(atob(cursor)) as { seen_at?: string; viewer_id?: string };
+      if (typeof decoded.seen_at === "string" && typeof decoded.viewer_id === "string") {
+        after = { seen_at: decoded.seen_at, viewer_id: decoded.viewer_id };
+      }
+    } catch {
+      throw errors.validation({ cursor: "That cursor is not one this route made." });
+    }
+    if (!after) throw errors.validation({ cursor: "That cursor is not one this route made." });
+  }
+
+  const rows = after
+    ? await c.env.DB.prepare(
+        `SELECT viewer_id, seen_at FROM status_views
+          WHERE status_id = ?1 AND viewer_id != ?2
+            AND (seen_at < ?3 OR (seen_at = ?3 AND viewer_id < ?4))
+          ORDER BY seen_at DESC, viewer_id DESC LIMIT ?5`,
+      )
+        .bind(row.id, user.id, after.seen_at, after.viewer_id, limit + 1)
+        .all<{ viewer_id: string; seen_at: string }>()
+    : await c.env.DB.prepare(
+        `SELECT viewer_id, seen_at FROM status_views
+          WHERE status_id = ?1 AND viewer_id != ?2
+          ORDER BY seen_at DESC, viewer_id DESC LIMIT ?3`,
+      )
+        .bind(row.id, user.id, limit + 1)
+        .all<{ viewer_id: string; seen_at: string }>();
+
+  const found = rows.results ?? [];
+  const page = found.slice(0, limit);
+  const last = page[page.length - 1];
+  const items = await Promise.all(
+    page.map(async (v) => ({ user: await publicUser(c, c.env, v.viewer_id), seen_at: v.seen_at })),
+  );
+  return c.json({
+    items,
+    next_cursor:
+      found.length > limit && last ? btoa(JSON.stringify({ seen_at: last.seen_at, viewer_id: last.viewer_id })) : null,
+  });
 });
 
 /** Delete my own status now rather than waiting for it to expire, and take its bytes with it. */

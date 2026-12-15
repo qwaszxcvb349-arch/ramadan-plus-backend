@@ -106,7 +106,12 @@ me.post("/me/friend-code/rotate", requireAuth, async (c) => {
 me.get("/me/settings", requireAuth, async (c) => {
   const { user } = auth(c);
   const row = await c.env.DB.prepare(`SELECT * FROM user_settings WHERE user_id = ?`).bind(user.id).first<any>();
-  return c.json(mapSettings(row ?? {}));
+  const list = await c.env.DB.prepare(
+    `SELECT user_id FROM status_visibility_entries WHERE owner_id = ? ORDER BY user_id`,
+  )
+    .bind(user.id)
+    .all<{ user_id: string }>();
+  return c.json({ ...mapSettings(row ?? {}), status_visibility_list: (list.results ?? []).map((r) => r.user_id) });
 });
 
 me.patch("/me/settings", requireAuth, async (c) => {
@@ -116,7 +121,10 @@ me.patch("/me/settings", requireAuth, async (c) => {
     z.object({
       phone_visible_to_friends: z.boolean().optional(),
       read_receipts: z.boolean().optional(),
-      status_visibility: z.enum(["friends", "nobody"]).optional(),
+      status_visibility: z.enum(["friends", "nobody", "friends_except", "only"]).optional(),
+      // The list behind friends_except (excluded) and only (allowed). Replaced whole, never merged,
+      // so the app sends the list it wants and cannot leave a stale entry behind.
+      status_visibility_list: z.array(z.string().min(1).max(64)).max(500).optional(),
       notifications: z
         .object({
           prayer: z.boolean().optional(),
@@ -187,8 +195,45 @@ me.patch("/me/settings", requireAuth, async (c) => {
       user.id,
     )
     .run();
+  // The list is replaced as a whole, and only when the request carries it or the mode moves to one
+  // that has no list. That way a PATCH that only changes the theme never touches who can see what.
+  if (
+    body.status_visibility_list !== undefined ||
+    body.status_visibility === "friends" ||
+    body.status_visibility === "nobody"
+  ) {
+    const current = await c.env.DB.prepare(`SELECT status_visibility FROM user_settings WHERE user_id = ?`)
+      .bind(user.id)
+      .first<{ status_visibility: string }>();
+    const mode = body.status_visibility ?? current?.status_visibility ?? "friends";
+    const kind = mode === "only" ? "allow" : mode === "friends_except" ? "exclude" : null;
+    const wanted = Array.from(new Set(body.status_visibility_list ?? [])).filter((id) => id !== user.id);
+    await c.env.DB.prepare(`DELETE FROM status_visibility_entries WHERE owner_id = ?`).bind(user.id).run();
+    if (kind && wanted.length > 0) {
+      // Only ids that exist: an unknown id would otherwise fail the foreign key and turn a typo into
+      // a 500. A number that is not an account simply is not on the list.
+      const marks = wanted.map(() => "?").join(",");
+      const known = await c.env.DB.prepare(`SELECT id FROM users WHERE id IN (${marks})`)
+        .bind(...wanted)
+        .all<{ id: string }>();
+      const ids = (known.results ?? []).map((r) => r.id);
+      for (let i = 0; i < ids.length; i += 30) {
+        const chunk = ids.slice(i, i + 30);
+        await c.env.DB.prepare(
+          `INSERT INTO status_visibility_entries (owner_id, user_id, kind) VALUES ${chunk.map(() => "(?, ?, ?)").join(",")}`,
+        )
+          .bind(...chunk.flatMap((id) => [user.id, id, kind]))
+          .run();
+      }
+    }
+  }
   const row = await c.env.DB.prepare(`SELECT * FROM user_settings WHERE user_id = ?`).bind(user.id).first<any>();
-  return c.json(mapSettings(row ?? {}));
+  const list = await c.env.DB.prepare(
+    `SELECT user_id FROM status_visibility_entries WHERE owner_id = ? ORDER BY user_id`,
+  )
+    .bind(user.id)
+    .all<{ user_id: string }>();
+  return c.json({ ...mapSettings(row ?? {}), status_visibility_list: (list.results ?? []).map((r) => r.user_id) });
 });
 
 export default me;

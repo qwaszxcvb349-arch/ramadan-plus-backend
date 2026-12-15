@@ -407,8 +407,20 @@ Visibility is friends only, and a block wins over a friendship in both direction
   "latest_at": "..." } ], "next_cursor": null }`. My own statuses come first, then whoever posted
   most recently. `unseen_count` counts a friend's statuses I have not marked seen; my own are
   never counted.
-- `GET /statuses/{user_id}` → `{ "user": PublicUser, "items": [Status] }`, oldest first. Friends or
-  myself only: `404` for a stranger, and `404` when either of us has blocked the other.
+- `GET /statuses/{user_id}` → `{ "user": PublicUser, "items": [Status] }`, oldest first. Only if the
+  owner's visibility setting admits me (see 6i): `404` otherwise, and `404` when either of us has
+  blocked the other. The same rule governs `GET /statuses` and `POST /statuses/{id}/seen`, so a
+  status I may not see cannot be reached, listed, or marked seen.
+- `GET /statuses/{status_id}/viewers?limit=50&cursor=` → who saw one of my statuses.
+  `{ "items": [ { "user": PublicUser, "seen_at": "..." } ], "next_cursor": null }`.
+  - **Newest first** (`seen_at` descending, `viewer_id` descending as the tie-break). The sheet
+    opens at the top, where the interesting rows are.
+  - **Owner only.** Anyone else gets `404`, and an expired status gets `404` too - the sheet cannot
+    be used to read somebody else's audience, and an expired status is gone.
+  - `limit` defaults to 50 and is capped at 200. `next_cursor` is a keyset cursor on
+    `(seen_at, viewer_id)`, so a view arriving while somebody pages cannot make a row repeat or
+    vanish. A cursor this route did not make is `400`.
+  - The owner is never listed, even if their own view was recorded.
 - `POST /statuses/{status_id}/seen` → `204`. Idempotent; a second call changes nothing. Looking at
   my own status is allowed and does not count me as a viewer.
 - `DELETE /statuses/{status_id}` → `204` (own only, `404` otherwise). Deletes the row and, for an
@@ -1320,6 +1332,40 @@ failing silently. The upload response carries `filename` and `byte_size`; a down
 `Content-Disposition: attachment` with the name it was sent under, so a document never renders inline.
 Message type `document` requires `media_id`, and the message payload carries `media.filename` and
 `media.byte_size` so the bubble can show both before anyone downloads anything.
+
+## 6i. Who may see a status
+
+`status_visibility` lives on the account's settings and applies to every status that account posts.
+It has four values, and the server enforces all four at read time - a person outside the list never
+receives the status at all, rather than receiving it and hiding it:
+
+| value | who sees it |
+| --- | --- |
+| `friends` (default) | friends, minus anyone blocked in either direction |
+| `nobody` | nobody but the owner |
+| `friends_except` | friends, minus the stored exclusion list |
+| `only` | the stored allow list, and nobody else - friends who are not on the list included |
+
+A block always wins over any list, and a person is never hidden from themselves.
+
+The lists are read and written on the same settings call, and are **replaced whole**, never merged,
+so the app sends the list it wants and cannot leave a stale entry behind:
+
+```json
+PATCH /me/settings
+{ "status_visibility": "only", "status_visibility_list": ["usr_a", "usr_b"] }
+```
+```json
+200 { "status_visibility": "only", "status_visibility_list": ["usr_a", "usr_b"], ... }
+```
+
+- `GET /me/settings` returns `status_visibility_list` alongside the rest of the settings.
+- The list is used as the allow list for `only` and as the exclusion list for `friends_except`. One
+  list per account, so switching between the two modes never carries entries across by accident.
+- Up to 500 entries. A PATCH that does not carry `status_visibility_list` and does not move the mode
+  to `friends` or `nobody` leaves the list untouched; moving to either of those clears it.
+- An id that is not an account is dropped rather than failing the call, and your own id is ignored.
+- `only` with an empty list means nobody but you, which is the honest reading of it.
 
 ## 7. Points, levels, badges, certificates
 
