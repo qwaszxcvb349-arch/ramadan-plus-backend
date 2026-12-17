@@ -1,7 +1,7 @@
 import { SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 
-const APP = "https://ramadan-plus.hmoo-al.king.workers.dev";
+const APP = "https://ramadan-plus.hmoo-al-king.workers.dev";
 const api = (path: string, init: RequestInit = {}) => SELF.fetch(`https://api.test/v1${path}`, init);
 
 describe("CORS for the app's own origin", () => {

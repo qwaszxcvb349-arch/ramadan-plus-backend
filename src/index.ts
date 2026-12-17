@@ -48,16 +48,30 @@ app.onError((err, c) => errorResponse(c, err));
  * invite every site on the internet to call it. Bearer tokens, no cookies, so no credentials flag.
  */
 const DEFAULT_APP_ORIGINS = [
-  "https://ramadan-plus.hmoo-al.king.workers.dev",
+  "https://ramadan-plus.hmoo-al-king.workers.dev",
   "http://localhost:8080",
   "http://127.0.0.1:8080",
 ];
+
+/**
+ * The account's own workers.dev space is allowed as a whole, because the app and the API are
+ * siblings there and a preview build gets its own hostname. Everything else must be named.
+ */
+function originPermitted(origin: string, allowed: Set<string>): boolean {
+  if (allowed.has(origin)) return true;
+  try {
+    const host = new URL(origin).hostname;
+    return host === "hmoo-al-king.workers.dev" || host.endsWith(".hmoo-al-king.workers.dev");
+  } catch {
+    return false;
+  }
+}
 
 app.use("/v1/*", async (c, next) => {
   const origin = c.req.header("origin");
   const extra = (c.env.APP_ORIGINS ?? "").split(",").map((o) => o.trim()).filter(Boolean);
   const allowed = new Set([...DEFAULT_APP_ORIGINS, ...extra]);
-  const permit = origin !== undefined && allowed.has(origin);
+  const permit = origin !== undefined && originPermitted(origin, allowed);
   const corsHeaders = (h: Headers) => {
     if (!permit) return;
     h.set("access-control-allow-origin", origin!);
