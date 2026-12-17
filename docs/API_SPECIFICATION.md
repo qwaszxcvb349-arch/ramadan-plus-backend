@@ -736,7 +736,12 @@ non-member gets `404` from all of them, so the routes never confirm that a group
 - `POST /conversations/group` `{ "group_id": "..." }` → `200 Conversation` (members only).
 - `GET /conversations?cursor=` → list ordered by `last_message_at` desc, each with `last_message` (trimmed), `unread_count`, `peer` (for direct) or `group` (for group).
 - `GET /conversations/{conversation_id}` → `Conversation` with members.
-- `GET /conversations/{conversation_id}/messages?cursor=&limit=50` → newest first; `cursor` pages backwards in time.
+- `GET /conversations/{conversation_id}/messages?cursor=&limit=50` → newest first; `cursor` pages backwards in time. The answer carries `has_more`.
+- `GET /conversations/{conversation_id}/messages?since_seq=N&limit=50` → **catch-up after a dropped
+  socket**: every message after sequence `N`, **oldest first**, with `has_more` and `last_seq`. Pass
+  the `last_seq` you received as the next `since_seq` until `has_more` is false. A client that wakes
+  up with a new socket asks this once instead of re-fetching a page and sorting it, which is where a
+  duplicate or a skipped message hides. `since_seq` that is not a number is `400`.
 - `GET /conversations/{conversation_id}/search?q=` → full-text search inside that conversation (FTS5), members only.
 
 ```json

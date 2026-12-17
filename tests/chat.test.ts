@@ -723,3 +723,47 @@ describe("search across every conversation", () => {
     for (const item of second.body.items) expect(firstIds).not.toContain(item.id);
   });
 });
+
+describe("catching up after a dropped socket", () => {
+  it("answers everything after since_seq, oldest first, and says whether to ask again", async () => {
+    const a = await newUser("أ");
+    const b = await newUser("ب");
+    const conv = await api("/conversations/direct", { token: a.token, body: { user_id: b.id } });
+    const id = conv.body.id;
+    const sent: string[] = [];
+    for (let i = 1; i <= 5; i += 1) {
+      const res = await api(`/conversations/${id}/messages`, {
+        token: a.token,
+        body: { client_id: `catchup-000${i}`, type: "text", body: `رسالة ${i}` },
+      });
+      expect(res.status).toBe(201);
+      sent.push(res.body.id);
+    }
+    const all = await api(`/conversations/${id}/messages?limit=10`, { token: b.token });
+    const seqs = (all.body.items as { seq: number }[]).map((m) => m.seq).sort((x, y) => x - y);
+    const second = seqs[1];
+
+    // Everything after the second message, in the order it happened.
+    const page = await api(`/conversations/${id}/messages?since_seq=${second}&limit=10`, { token: b.token });
+    expect(page.status).toBe(200);
+    expect(page.body.next_cursor).toBeNull();
+    expect(page.body.has_more).toBe(false);
+    const bodies = (page.body.items as { body: string }[]).map((m) => m.body);
+    expect(bodies).toEqual(["رسالة 3", "رسالة 4", "رسالة 5"]);
+    expect(page.body.last_seq).toBe(seqs[seqs.length - 1]);
+
+    // A page smaller than what is waiting says so, and the last seq is where to resume from.
+    const small = await api(`/conversations/${id}/messages?since_seq=0&limit=2`, { token: b.token });
+    expect(small.body.items).toHaveLength(2);
+    expect(small.body.has_more).toBe(true);
+    expect(small.body.last_seq).toBe(small.body.items[1].seq);
+
+    // Nothing new is an empty list, not an error.
+    const none = await api(`/conversations/${id}/messages?since_seq=${page.body.last_seq}`, { token: b.token });
+    expect(none.body.items).toEqual([]);
+    expect(none.body.has_more).toBe(false);
+
+    // A nonsense sequence number is refused rather than silently treated as zero.
+    expect((await api(`/conversations/${id}/messages?since_seq=abc`, { token: b.token })).status).toBe(400);
+  });
+});

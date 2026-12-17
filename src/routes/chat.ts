@@ -758,6 +758,41 @@ chat.get("/conversations/:id/messages", requireAuth, async (c) => {
   const { conversation } = await requireMember(c, c.req.param("id"));
   const limit = Math.min(Number(c.req.query("limit") ?? 50) || 50, 100);
   const cursor = decodeCursor(c.req.query("cursor"));
+
+  /**
+   * Catch-up after a dropped socket: everything after a sequence number, oldest first.
+   *
+   * A phone loses its socket constantly - sleep, a tunnel, a restart - and re-fetching the newest
+   * page and sorting it by hand is both extra work and a place for a duplicate or a skipped message
+   * to hide. With `since_seq` the client says where it got to and the server answers what came after,
+   * in the order it happened, so appending is all the client does. `has_more` says whether to ask
+   * again with the last seq it received.
+   */
+  const sinceRaw = c.req.query("since_seq");
+  if (sinceRaw !== undefined) {
+    const since = Number(sinceRaw);
+    if (!Number.isFinite(since) || since < 0) throw errors.validation({ since_seq: "A sequence number, 0 or more." });
+    const rows = await c.env.DB.prepare(
+      `${MESSAGE_SELECT} WHERE m.conversation_id = ? AND m.seq > ? AND (m.expires_at IS NULL OR m.expires_at > ?)
+        ORDER BY m.seq ASC LIMIT ?`,
+    )
+      .bind(conversation.id, Math.floor(since), nowIso(), limit + 1)
+      .all<any>();
+    const page = rows.results.slice(0, limit);
+    const reactions = await reactionsFor(c.env, page.map((row: any) => row.id), user.id);
+    const mentions = await mentionsFor(c.env, page.map((row: any) => row.id));
+    const mentionUsers = await loadMentionUsers(c, c.env, mentions);
+    const items = [];
+    const pageExtras = await messageExtras(c, c.env, page);
+    for (const row of page) items.push(await serializeMessage(c, c.env, row, reactions, mentions, mentionUsers, pageExtras));
+    return c.json({
+      items,
+      next_cursor: null,
+      has_more: rows.results.length > limit,
+      last_seq: items.length > 0 ? (items[items.length - 1] as { seq: number }).seq : Math.floor(since),
+    });
+  }
+
   const beforeSeq = cursor?.seq ?? Number.MAX_SAFE_INTEGER;
   // A message past its group timer is gone: not returned, not paged to, not counted. The row is
   // still there until the daily purge, which is what keeps a read cheap.
@@ -775,7 +810,11 @@ chat.get("/conversations/:id/messages", requireAuth, async (c) => {
   const pageExtras = await messageExtras(c, c.env, page);
   for (const row of page) items.push(await serializeMessage(c, c.env, row, reactions, mentions, mentionUsers, pageExtras));
   const hasMore = rows.results.length > limit;
-  return c.json({ items, next_cursor: hasMore ? encodeCursor({ seq: items[items.length - 1]?.seq }) : null });
+  return c.json({
+    items,
+    next_cursor: hasMore ? encodeCursor({ seq: items[items.length - 1]?.seq }) : null,
+    has_more: hasMore,
+  });
 });
 
 /** How long a pin lasts. 0 means until it is unpinned, stored as a far-off date. */
