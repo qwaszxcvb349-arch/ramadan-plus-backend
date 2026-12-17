@@ -1367,6 +1367,36 @@ PATCH /me/settings
 - An id that is not an account is dropped rather than failing the call, and your own id is ignored.
 - `only` with an empty list means nobody but you, which is the honest reading of it.
 
+## 6j. Backup and restore
+
+One file holds everything the account owns, and one call puts it back.
+
+- `GET /backup` → the whole account as one JSON document: `schema_version: 1`, `exported_at`,
+  `account` (name, username, bio, country, timezone), `settings`, `phones`, `devices`, `progress`
+  (quran, khatma with its days, fajr, deed completions), `bookmarks`, `notes`, `counts`, and
+  `earned` (points, level, counts of badges, titles, frames, certificates).
+  **No credential is in the file** - no tokens, no hashes, no secrets - and media is not in it
+  either: a status or an attachment is a file in KV with its own expiry, and a backup that claimed
+  to carry it would be lying about what it restores.
+- `POST /backup/restore?mode=merge|replace` with that document as the body (max 2 MB, max 5,000
+  rows per collection) → `{ "mode", "restored": { "<collection>": { "restored": n, "skipped": n } },
+  "ignored": [...], "at" }`.
+
+**The conflict rule, stated once:**
+
+| Mode | What it does |
+| --- | --- |
+| `merge` (default) | Fills gaps. Bookmarks and notes are skipped when the account already holds the same row (by content, not only by id); Quran progress moves only when the file's `client_updated_at` is newer; a khatma plan is created only when the account has none; deed completions only mark days the server already assigned. Restoring twice changes nothing. |
+| `replace` | Clears this account's worship rows (Quran progress, bookmarks, notes, khatma plans and days, fajr records, deed completions) and rebuilds them from the file. Also applies `settings`. |
+
+**Never restored, in either mode:** the account identity (name, username, phone numbers, devices),
+points, levels, badges, titles, frames and certificates. Identity belongs to whoever is signed in,
+and the earned things are derived from activity - a hand-edited file must not be able to mint them.
+The response names all of these in `ignored` so a screen can say so.
+
+An id in the file that already belongs to another account is restored under a fresh id rather than
+written over, so a file can be moved between accounts without touching anybody else's rows.
+
 ## 7. Points, levels, badges, certificates
 
 Points are **server-authoritative**. The app never sends an amount. It reports an event; the
