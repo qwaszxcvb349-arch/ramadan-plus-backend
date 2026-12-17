@@ -57,16 +57,24 @@ app.use("/v1/*", async (c, next) => {
   const origin = c.req.header("origin");
   const extra = (c.env.APP_ORIGINS ?? "").split(",").map((o) => o.trim()).filter(Boolean);
   const allowed = new Set([...DEFAULT_APP_ORIGINS, ...extra]);
-  if (origin && allowed.has(origin)) {
-    c.header("access-control-allow-origin", origin);
-    c.header("vary", "Origin");
-    c.header("access-control-allow-methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
-    c.header("access-control-allow-headers", "authorization,content-type");
-    c.header("access-control-max-age", "86400");
+  const permit = origin !== undefined && allowed.has(origin);
+  const corsHeaders = (h: Headers) => {
+    if (!permit) return;
+    h.set("access-control-allow-origin", origin!);
+    h.set("vary", "Origin");
+    h.set("access-control-allow-methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
+    h.set("access-control-allow-headers", "authorization,content-type");
+    h.set("access-control-max-age", "86400");
+  };
+  // A preflight carries no token and no body: answer it here, with its own response.
+  if (c.req.method === "OPTIONS") {
+    const headers = new Headers();
+    corsHeaders(headers);
+    return new Response(null, { status: 204, headers });
   }
-  // A preflight is answered before any route sees it: it carries no token and no body.
-  if (c.req.method === "OPTIONS") return c.body(null, 204);
   await next();
+  // Set on the finished response rather than on the context, so nothing downstream can drop them.
+  corsHeaders(c.res.headers);
 });
 
 // Which build is answering matters: a report of "it says 503" is unusable if nobody can tell the
