@@ -39,7 +39,7 @@ const joined = await joinGroupByCode("4F7K2Q");
 
 ```js
 const state = await sync();
-// data.points, data.settings, data.progress, data.deeds, data.rewards, data.bookmarks
+// data.points, data.settings, data.quran.progress, data.daily, data.rewards, data.fajr_days
 ```
 Use it when the screen opens and after a sign-in on a new device. On `{ ok: false }` render from
 local storage exactly as today.

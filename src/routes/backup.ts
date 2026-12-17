@@ -194,7 +194,9 @@ backupRoutes.post("/backup/restore", requireAuth, async (c) => {
     const incoming = String(quran.client_updated_at ?? now);
     // In merge, the newer reading wins. A file older than what the account already has is skipped
     // rather than rewinding somebody's place in the Quran.
-    const takeIt = mode === "replace" || !current || incoming >= current.client_updated_at;
+    // Equal timestamps are not a change: only a strictly newer reading moves the position, so a
+    // second restore of the same file honestly reports "skipped" instead of claiming work.
+    const takeIt = mode === "replace" || !current || incoming > current.client_updated_at;
     if (takeIt) {
       await c.env.DB.prepare(
         `INSERT INTO quran_progress (user_id, surah, ayah, page, juz, client_updated_at, updated_at)
