@@ -41,6 +41,8 @@ export interface Env {
   REPORTS_OWNER_USER_ID?: string;
   /** When set, a sign-up that presents it is marked a test account, and the admin routes exist. */
   TEST_ACCOUNT_SECRET?: string;
+  /** Extra browser origins allowed to call the API, comma-separated. The app's own is built in. */
+  APP_ORIGINS?: string;
   /**
    * The Firebase service-account JSON for push, as a Worker secret. Unset means push is not
    * configured, and the routes say so rather than pretending a notification was sent.

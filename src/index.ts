@@ -40,6 +40,35 @@ const app = new Hono<App>();
 
 app.onError((err, c) => errorResponse(c, err));
 
+/**
+ * CORS, because the app is a page on its own host and the API is on another.
+ *
+ * Only the origins named here are answered, and the answer echoes the origin back rather than
+ * sending `*`: a token in the wrong page's hands is still the user's token, so the API does not
+ * invite every site on the internet to call it. Bearer tokens, no cookies, so no credentials flag.
+ */
+const DEFAULT_APP_ORIGINS = [
+  "https://ramadan-plus.hmoo-al.king.workers.dev",
+  "http://localhost:8080",
+  "http://127.0.0.1:8080",
+];
+
+app.use("/v1/*", async (c, next) => {
+  const origin = c.req.header("origin");
+  const extra = (c.env.APP_ORIGINS ?? "").split(",").map((o) => o.trim()).filter(Boolean);
+  const allowed = new Set([...DEFAULT_APP_ORIGINS, ...extra]);
+  if (origin && allowed.has(origin)) {
+    c.header("access-control-allow-origin", origin);
+    c.header("vary", "Origin");
+    c.header("access-control-allow-methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
+    c.header("access-control-allow-headers", "authorization,content-type");
+    c.header("access-control-max-age", "86400");
+  }
+  // A preflight is answered before any route sees it: it carries no token and no body.
+  if (c.req.method === "OPTIONS") return c.body(null, 204);
+  await next();
+});
+
 // Which build is answering matters: a report of "it says 503" is unusable if nobody can tell the
 // running code apart from the last deploy. The commit comes from the deploy, the version id from
 // Cloudflare itself, and neither is ever absent in a way that could be mistaken for a build name.
