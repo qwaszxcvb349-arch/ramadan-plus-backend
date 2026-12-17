@@ -86,7 +86,28 @@ async function refreshSession() {
 }
 
 /**
+ * The device account: one account per phone, no number and no code.
+ *
+ * This is the path the app runs on while phone sign-in is closed, and the one the family screen
+ * uses today. It creates a real account on first call and returns a session; call it once per
+ * install and keep the tokens.
+ */
+export async function signInAsDevice({ deviceId, deviceName, platform = "android" } = {}) {
+  const res = await request("/auth/anonymous", {
+    method: "POST",
+    body: { device_id: deviceId, device_name: deviceName, platform },
+    auth: false,
+  });
+  if (res.ok) setSession(res.data.tokens ?? {});
+  return res;
+}
+
+/**
  * Phone sign-in, in two steps, in one function.
+ *
+ * CLOSED on the deployed worker until a real sender exists: it answers
+ * `{ ok: false, error: { code: "signin_disabled" } }` with an Arabic sentence. Use
+ * `signInAsDevice` for now.
  *
  * `signInWithPhone("+2010...")` sends the code and answers `{ data: { step: "code_sent", ... } }`.
  * `signInWithPhone("+2010...", { code: "123456" })` completes it and keeps the session.

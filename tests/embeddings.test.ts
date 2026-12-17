@@ -134,6 +134,8 @@ describe("deployment configuration", () => {
         // The test environment sets an admin key so the routes can be exercised; production holds
         // it as a Worker secret and leaves the variable empty.
         .filter((line) => !line.startsWith("TEST_ACCOUNT_SECRET = "))
+        // The tests run the phone flow; the deploy config keeps it closed until a sender exists.
+        .filter((line) => !line.startsWith("PHONE_SIGNIN = "))
         .filter((line) => !line.startsWith("# Generated from wrangler.toml") && !line.startsWith("# external AI worker"))
         .filter((line) => !line.startsWith("# call fails rather than billing") && !line.startsWith("# Workers AI, used only"))
         .filter((line) => !line.startsWith("# tests/config.test.ts fails"))

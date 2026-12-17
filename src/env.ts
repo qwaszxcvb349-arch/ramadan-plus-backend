@@ -44,6 +44,11 @@ export interface Env {
   /** Extra browser origins allowed to call the API, comma-separated. The app's own is built in. */
   APP_ORIGINS?: string;
   /**
+   * "on" turns phone sign-in on. Anything else - including absent - leaves it closed, because a
+   * code that can be read off the screen lets anybody sign in as any number.
+   */
+  PHONE_SIGNIN?: string;
+  /**
    * The Firebase service-account JSON for push, as a Worker secret. Unset means push is not
    * configured, and the routes say so rather than pretending a notification was sent.
    */

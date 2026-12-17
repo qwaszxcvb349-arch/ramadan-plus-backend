@@ -26,6 +26,29 @@ import { codeEmailText, emailConfigured, sendEmail } from "../lib/email";
  */
 const phoneRoutes = new Hono<App>();
 
+/**
+ * Phone sign-in is closed unless the deployment says otherwise.
+ *
+ * The reason is not caution for its own sake: while no SMS or email sender is connected, the code
+ * is shown on the screen, so whoever types a number is signed in as that number. That is full
+ * impersonation of any phone in the app, and it is a 403 rather than a quiet fallback because a
+ * silent one is how it went unnoticed.
+ */
+export function phoneSigninEnabled(env: Env): boolean {
+  return String((env as { PHONE_SIGNIN?: string }).PHONE_SIGNIN ?? "").toLowerCase() === "on";
+}
+
+function requirePhoneSignin(env: Env): void {
+  if (phoneSigninEnabled(env)) return;
+  throw new ApiError(
+    "signin_disabled",
+    403,
+    "الدخول بالرقم متوقف مؤقتًا لحد ما يبقى فيه طريقة آمنة نتأكد بيها إن الرقم بتاعك فعلًا. التطبيق شغال بحساب الجهاز.",
+  );
+}
+
+
+
 export const CODE_TTL_SECONDS = 600;
 export const PENDING_TTL_SECONDS = 900;
 export const RESEND_COOLDOWN_SECONDS = 60;
@@ -187,6 +210,7 @@ async function createPending(c: any, phone: string, purpose: "signup" | "change"
  * can complete is a dead end dressed up as progress.
  */
 phoneRoutes.post("/phone/start", async (c) => {
+  requirePhoneSignin(c.env);
   await enforceRateLimit(c.env, "phone-start-ip", clientIp(c), 10, 60);
   const body = await parseJson(c, z.object({ phone: phoneSchema, email: z.string().trim().email().max(200).optional() }));
   await enforceRateLimit(c.env, "phone-start-number", body.phone, 5, 3600);
@@ -266,6 +290,7 @@ phoneRoutes.post("/phone/start", async (c) => {
 
 /** Step two: the code the bot sent comes back, and a session opens. */
 phoneRoutes.post("/phone/verify", async (c) => {
+  requirePhoneSignin(c.env);
   await enforceRateLimit(c.env, "phone-verify-ip", clientIp(c), 30, 60);
   const body = await parseJson(
     c,
@@ -370,6 +395,7 @@ phoneRoutes.post("/phone/verify", async (c) => {
  * live tokens for one number is two chances for a stale one to be used.
  */
 phoneRoutes.post("/phone/resend", async (c) => {
+  requirePhoneSignin(c.env);
   await enforceRateLimit(c.env, "phone-resend-ip", clientIp(c), 10, 60);
   const body = await parseJson(c, z.object({ phone: phoneSchema }));
   await enforceRateLimit(c.env, "phone-resend-number", body.phone, 5, 3600);

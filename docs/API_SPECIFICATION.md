@@ -1333,6 +1333,15 @@ failing silently. The upload response carries `filename` and `byte_size`; a down
 Message type `document` requires `media_id`, and the message payload carries `media.filename` and
 `media.byte_size` so the bubble can show both before anyone downloads anything.
 
+## 6h.1 Phone sign-in is closed by default
+
+`POST /auth/phone/start`, `/auth/phone/verify` and `/auth/phone/resend` answer
+`403 signin_disabled` unless the deployment sets `PHONE_SIGNIN=on`. The reason, what opens it and
+the test that proves a code reached its owner are in `docs/PHONE_SIGNIN.md`.
+
+The device account is unaffected: `POST /auth/anonymous` creates a real account per install, and
+that is what the app uses while the phone route is closed.
+
 ## 6i. Who may see a status
 
 `status_visibility` lives on the account's settings and applies to every status that account posts.

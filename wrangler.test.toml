@@ -66,6 +66,9 @@ REPORTS_OWNER_USER_ID = ""
 # When set, a sign-up that presents it is marked a test account and the admin routes exist.
 # The deploy config leaves it empty; production gets it as a Worker secret, never from this file.
 TEST_ACCOUNT_SECRET = "test-admin-key"
+# Phone sign-in stays closed until a real sender exists: while the code is shown on the screen,
+# anyone who types a number becomes that number. See docs/PHONE_SIGNIN.md.
+PHONE_SIGNIN = "on"
 # GOOGLE_CLIENT_ID, JWT_SECRET and GROQ_API_KEY are Worker secrets:
 #   wrangler secret put GOOGLE_CLIENT_ID
 #   wrangler secret put JWT_SECRET
