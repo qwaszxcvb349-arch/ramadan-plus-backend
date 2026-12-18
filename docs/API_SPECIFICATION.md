@@ -922,9 +922,10 @@ Rate limited to 20 a minute per person.
 ### Gifts
 
 - `GET /gifts/catalog` → `{ items: [{ id, name_ar, emoji, description_ar, category }] }` (server-owned list, رمضانية; symbolic, not currency).
-- `POST /gifts` `{ "to_user_id", "gift_id", "message"?, "conversation_id"? }` → `201 UserGift`; also lands as a `gift` message when `conversation_id` is given. Friends only, 20 per day.
+- `POST /gifts` `{ "to_user_id", "gift_id", "message"?, "conversation_id"?, "client_id"? }` → `201 UserGift`; also lands as a `gift` message when `conversation_id` is given. Friends only, 20 per day.
+  The message is a real row in the thread, with `metadata: { gift_id, name_ar, emoji, category, user_gift_id, from_user_id, to_user_id }`, and it is broadcast as `message.new` to every member's socket exactly like a typed message. `body` is the sender's own words, or `null` - the gift itself is drawn from `metadata`, never parsed out of a sentence. `client_id` is optional; without it the gift row's id is used, so a retried request can never add the message twice. The `201` response carries the message it created as `chat_message` (null when there was no conversation).
 - `GET /gifts/received`, `GET /gifts/sent` → paginated.
-- `POST /gifts/{gift_id}/thank` → `204` (sends a thank-you card message back).
+- `POST /gifts/{gift_id}/thank` → `204`; a `card` message with `metadata: { card_type: "thank_you", gift_id, name_ar, emoji, user_gift_id }` lands in the thread the gift was sent in, and `gift.thanked` goes to the sender. Idempotent: a second thank-you adds nothing.
 
 ---
 

@@ -1869,5 +1869,96 @@ chat.delete("/messages/:messageId", requireAuth, async (c) => {
   return c.body(null, 204);
 });
 
+
+/**
+ * Append a message the server writes on a person's behalf, and deliver it like any other message.
+ *
+ * A gift is a row in `user_gifts` *and* a line in the thread: the sender and the recipient expect to
+ * see it in the chat, and a gift that only exists in `/gifts/received` is a gift nobody talks about.
+ * This is the same insert the send route uses - the same `seq` assignment, the same group timer
+ * frozen onto the row, the same duplicate guard on `client_id` - so a gift message and a typed
+ * message are indistinguishable to a reader, which is the point.
+ */
+export async function appendServerMessage(
+  c: Context<App>,
+  env: Env,
+  input: {
+    conversationId: string;
+    senderId: string;
+    type: "gift" | "card" | "achievement" | "text";
+    body?: string | null;
+    metadata?: Record<string, unknown>;
+    clientId: string;
+  },
+): Promise<{ message: any; created: boolean }> {
+  // A retry with the same client_id finds the first message and returns it: the caller can be
+  // retried by a phone on a bad connection without the thread growing a second copy.
+  const existing = await env.DB.prepare(
+    `${MESSAGE_SELECT} WHERE m.conversation_id = ? AND m.sender_id = ? AND m.client_id = ?`,
+  )
+    .bind(input.conversationId, input.senderId, input.clientId)
+    .first<any>();
+  if (existing) {
+    const message = await serializeMessage(
+      c,
+      env,
+      existing,
+      undefined,
+      ...(await mentionContext(c, env, [existing])),
+      await messageExtras(c, env, [existing]),
+    );
+    return { message, created: false };
+  }
+
+  const id = newId();
+  const now = nowIso();
+  let expiresAt: string | null = null;
+  const conversation = await env.DB.prepare(`SELECT type, group_id FROM conversations WHERE id = ?`)
+    .bind(input.conversationId)
+    .first<{ type: string; group_id: string | null }>();
+  if (conversation?.type === "group" && conversation.group_id) {
+    const timer = await env.DB.prepare(`SELECT disappearing_seconds FROM groups WHERE id = ?`)
+      .bind(conversation.group_id)
+      .first<{ disappearing_seconds: number }>();
+    const seconds = timer?.disappearing_seconds ?? 0;
+    if (seconds > 0) expiresAt = new Date(Date.now() + seconds * 1000).toISOString();
+  }
+
+  await env.DB.prepare(
+    `INSERT INTO messages (id, conversation_id, seq, sender_id, type, body, media_id, metadata,
+                           reply_to_message_id, client_id, created_at, expires_at, view_once)
+     SELECT ?1, ?2, COALESCE(MAX(seq), 0) + 1, ?3, ?4, ?5, NULL, ?6, NULL, ?7, ?8, ?9, 0
+       FROM messages WHERE conversation_id = ?2`,
+  )
+    .bind(
+      id,
+      input.conversationId,
+      input.senderId,
+      input.type,
+      input.body ?? null,
+      JSON.stringify(input.metadata ?? {}),
+      input.clientId,
+      now,
+      expiresAt,
+    )
+    .run();
+  await env.DB.prepare(`UPDATE conversations SET last_message_at = ? WHERE id = ?`).bind(now, input.conversationId).run();
+
+  const stored = await env.DB.prepare(`${MESSAGE_SELECT} WHERE m.id = ?`).bind(id).first<any>();
+  if (!stored) throw errors.internal();
+  const message = await serializeMessage(
+    c,
+    env,
+    stored,
+    undefined,
+    ...(await mentionContext(c, env, [stored])),
+    await messageExtras(c, env, [stored]),
+  );
+  // The same event a typed message produces, so the bubble appears without a refresh and without
+  // the app needing a second code path for gifts.
+  notify(c, env, await conversationMemberIds(env, input.conversationId), "message.new", message);
+  return { message, created: true };
+}
+
 export default chat;
 export { conversationView };
