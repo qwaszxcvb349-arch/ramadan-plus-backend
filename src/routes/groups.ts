@@ -10,6 +10,8 @@ import { notify } from "../lib/notify";
 import { enforceRateLimit } from "../lib/ratelimit";
 import { areFriends, conversationMemberIds } from "../lib/social";
 import { decide, nextOccurrence } from "../domain/groupReminders";
+import { daysLeftInRamadan, todayInCairo } from "../lib/ramadan";
+import { LEVEL_NAMES_AR, levelFor } from "../domain/points";
 
 const groupRoutes = new Hono<App>();
 
@@ -703,7 +705,11 @@ groupRoutes.get("/groups/:id/members", requireAuth, async (c) => {
             }
           : null,
       joined_at: r.joined_at,
+      // A member list is where people compare themselves; the level comes from the same balance the
+      // rest of the app shows, computed here so no screen keeps its own copy of the thresholds.
       points: r.points,
+      level: levelFor(r.points ?? 0),
+      level_name_ar: LEVEL_NAMES_AR[levelFor(r.points ?? 0) - 1] ?? LEVEL_NAMES_AR[0],
     })),
     next_cursor: null,
   });
@@ -1112,26 +1118,260 @@ async function khatmaView(c: Context<App>, khatmaId: string, userId: string) {
     .first();
   if (!member) throw errors.notFound();
   const rows = await c.env.DB.prepare(
-    `SELECT a.*, u.display_name FROM group_khatma_assignments a JOIN users u ON u.id = a.user_id WHERE a.khatma_id = ?`,
+    `SELECT a.*, u.display_name FROM group_khatma_assignments a JOIN users u ON u.id = a.user_id
+      WHERE a.khatma_id = ? ORDER BY a.from_page ASC`,
   )
     .bind(khatmaId)
     .all<any>();
-  const totalRead = rows.results.reduce((sum: number, r: any) => sum + r.pages_read, 0);
+  const today = todayInCairo();
+  const readToday = await c.env.DB.prepare(
+    `SELECT COALESCE(SUM(pages), 0) AS pages FROM group_khatma_reads
+      WHERE khatma_id = ? AND user_id = ? AND read_on = ?`,
+  )
+    .bind(khatmaId, userId, today)
+    .first<{ pages: number }>();
+  const mine = rows.results.find((r: any) => r.user_id === userId) ?? null;
+  const mySize = mine ? mine.to_page - mine.from_page + 1 : 0;
+  const myRead = mine ? Math.min(mine.pages_read, mySize) : 0;
+  const remaining = Math.max(0, mySize - myRead);
+  const distribution = rows.results.map((r: any) => ({
+    user_id: r.user_id,
+    display_name: r.display_name,
+    from_page: r.from_page,
+    to_page: r.to_page,
+    read_pages: Math.min(r.pages_read, r.to_page - r.from_page + 1),
+    done_at: r.done_at ?? null,
+  }));
   return {
     id: khatma.id,
     group_id: khatma.group_id,
-    total_pages: khatma.total_pages,
-    pages_read: totalRead,
-    assignments: rows.results.map((r: any) => ({
-      user_id: r.user_id,
-      display_name: r.display_name,
-      from_page: r.from_page,
-      to_page: r.to_page,
-      pages_read: r.pages_read,
-    })),
+    pages_total: khatma.total_pages,
+    pages_read: distribution.reduce((sum: number, r: any) => sum + r.read_pages, 0),
+    distribution,
+    // The same array under its old name, so a screen built against the earlier shape keeps working.
+    assignments: distribution,
+    my_range: mine ? { from: mine.from_page, to: mine.to_page } : null,
+    // What today asks of me: the pages I have left, spread over the days Ramadan has left. Once my
+    // share is finished the target is 0, not a number I can never reach.
+    day: {
+      date: today,
+      read: Number(readToday?.pages ?? 0),
+      target: remaining === 0 ? 0 : Math.max(1, Math.ceil(remaining / daysLeftInRamadan(today))),
+    },
     created_at: khatma.created_at,
   };
 }
+
+/** An even split of the whole book: everyone gets the same, and the last member carries the rest. */
+function evenSplit(total: number, memberIds: string[]): { user_id: string; from_page: number; to_page: number }[] {
+  const n = memberIds.length;
+  if (n === 0) return [];
+  const base = Math.floor(total / n);
+  const out: { user_id: string; from_page: number; to_page: number }[] = [];
+  let from = 1;
+  memberIds.forEach((user_id, index) => {
+    const size = index === n - 1 ? total - base * (n - 1) : base;
+    if (size <= 0) return;
+    out.push({ user_id, from_page: from, to_page: from + size - 1 });
+    from += size;
+  });
+  return out;
+}
+
+/** The newest khatma for a group, or null. A group has one plan at a time. */
+async function currentKhatmaId(env: Env, groupId: string): Promise<string | null> {
+  const row = await env.DB.prepare(`SELECT id FROM group_khatmas WHERE group_id = ? ORDER BY created_at DESC LIMIT 1`)
+    .bind(groupId)
+    .first<{ id: string }>();
+  return row?.id ?? null;
+}
+
+async function memberIdsInOrder(env: Env, groupId: string): Promise<string[]> {
+  const rows = await env.DB.prepare(`SELECT user_id FROM group_members WHERE group_id = ? ORDER BY joined_at ASC`)
+    .bind(groupId)
+    .all<{ user_id: string }>();
+  return rows.results.map((r) => r.user_id);
+}
+
+groupRoutes.put("/groups/:id/khatma", requireAuth, async (c) => {
+  const groupId = c.req.param("id");
+  const { user, role } = await requireRole(c, groupId, ["owner", "admin", "member"]);
+  const assignmentSchema = z.object({
+    assignments: z
+      .array(
+        z.object({
+          user_id: z.string().min(1).max(40),
+          from_page: z.number().int().min(1).max(604),
+          to_page: z.number().int().min(1).max(604),
+        }),
+      )
+      .max(200)
+      .optional(),
+  });
+  // No body at all is the common call: "split the book evenly". A body is only needed to move a
+  // specific share, so an empty body is valid here rather than a validation error.
+  const rawText = await c.req.text();
+  let body: z.infer<typeof assignmentSchema> | undefined;
+  if (rawText.trim()) {
+    let parsedRaw: unknown;
+    try {
+      parsedRaw = JSON.parse(rawText);
+    } catch {
+      throw errors.validation({ body: "Body must be valid JSON." });
+    }
+    const result = assignmentSchema.safeParse(parsedRaw);
+    if (!result.success) {
+      const fields: Record<string, string> = {};
+      for (const issue of result.error.issues) fields[issue.path.join(".") || "body"] = issue.message;
+      throw errors.validation(fields);
+    }
+    body = result.data;
+  }
+  const members = await memberIdsInOrder(c.env, groupId);
+  if (members.length === 0) throw errors.validation({ group: "No members." });
+  const isOwner = role === "owner" || role === "admin";
+  const requested = body?.assignments;
+
+  if (!isOwner) {
+    // A member may move their own share and nothing else: not somebody else's, and not the whole
+    // plan. Anything else is a redistribution, and that is the owner's call.
+    if (!requested || requested.length === 0) {
+      throw errors.forbidden("Only the group owner can redistribute the khatma.");
+    }
+    const someoneElse = requested.find((a) => a.user_id !== user.id);
+    if (someoneElse) throw errors.forbidden("You can only change your own share.");
+  }
+
+  const total = 604;
+  const now = nowIso();
+  const existingId = await currentKhatmaId(c.env, groupId);
+  const plan = requested ?? evenSplit(total, members);
+  for (const a of plan) {
+    if (!members.includes(a.user_id)) throw errors.validation({ user_id: "Not a member of this group." });
+    if (a.from_page > a.to_page) throw errors.validation({ from_page: "The range runs backwards." });
+  }
+  // Ranges must not overlap: two people cannot be responsible for the same page, or the plan's
+  // progress adds up to more pages than the book has.
+  const ordered = [...plan].sort((x, y) => x.from_page - y.from_page);
+  for (let i = 1; i < ordered.length; i += 1) {
+    if (ordered[i]!.from_page <= ordered[i - 1]!.to_page) {
+      throw errors.validation({ assignments: "Two shares overlap." });
+    }
+  }
+
+  if (!existingId) {
+    const khatmaId = newId();
+    await c.env.DB.batch([
+      c.env.DB.prepare(`INSERT INTO group_khatmas (id, group_id, total_pages, created_by, created_at) VALUES (?, ?, ?, ?, ?)`)
+        .bind(khatmaId, groupId, total, user.id, now),
+      ...plan.map((a) =>
+        c.env.DB.prepare(
+          `INSERT INTO group_khatma_assignments (khatma_id, user_id, from_page, to_page, updated_at) VALUES (?, ?, ?, ?, ?)`,
+        ).bind(khatmaId, a.user_id, a.from_page, a.to_page, now),
+      ),
+    ]);
+    await announceKhatma(c, groupId, khatmaId, "khatma_started");
+    return c.json(await khatmaView(c, khatmaId, user.id), 201);
+  }
+
+  // An existing plan keeps its read progress; only the ranges move. A share that shrinks below what
+  // was already read keeps the read count honest by capping it, and `done_at` is recomputed.
+  const statements = plan.map((a) =>
+    c.env.DB.prepare(
+      `INSERT INTO group_khatma_assignments (khatma_id, user_id, from_page, to_page, pages_read, updated_at)
+       VALUES (?1, ?2, ?3, ?4, 0, ?5)
+       ON CONFLICT(khatma_id, user_id) DO UPDATE SET
+         from_page = ?3, to_page = ?4,
+         pages_read = MIN(group_khatma_assignments.pages_read, ?4 - ?3 + 1),
+         updated_at = ?5,
+         done_at = CASE WHEN MIN(group_khatma_assignments.pages_read, ?4 - ?3 + 1) >= ?4 - ?3 + 1
+                        THEN COALESCE(group_khatma_assignments.done_at, ?5) ELSE NULL END`,
+    ).bind(existingId, a.user_id, a.from_page, a.to_page, now),
+  );
+  // A member who left keeps their row for history but stops holding pages; anyone who joined after
+  // the plan was drawn is added by the even split the owner triggers.
+  if (isOwner && !requested) {
+    for (const id of members) {
+      if (!plan.some((a) => a.user_id === id)) {
+        statements.push(
+          c.env.DB.prepare(
+            `DELETE FROM group_khatma_assignments WHERE khatma_id = ? AND user_id = ?`,
+          ).bind(existingId, id),
+        );
+      }
+    }
+  }
+  await c.env.DB.batch(statements);
+  await announceKhatma(c, groupId, existingId, "khatma_updated");
+  return c.json(await khatmaView(c, existingId, user.id), 200);
+});
+
+/** Tell the group's conversation that the plan moved, so an open screen refreshes itself. */
+async function announceKhatma(c: Context<App>, groupId: string, khatmaId: string, kind: string) {
+  const conversation = await c.env.DB.prepare(`SELECT id FROM conversations WHERE group_id = ?`)
+    .bind(groupId)
+    .first<{ id: string }>();
+  if (!conversation) return;
+  notify(c, c.env, await conversationMemberIds(c.env, conversation.id), "group.update", {
+    group_id: groupId,
+    kind,
+    khatma_id: khatmaId,
+  });
+}
+
+groupRoutes.post("/groups/:id/khatma/read", requireAuth, async (c) => {
+  const groupId = c.req.param("id");
+  const { user } = await requireRole(c, groupId, ["owner", "admin", "member"]);
+  const body = await parseJson(
+    c,
+    z.object({
+      pages: z.number().int().min(1).max(604),
+      // The client's own id: a retried request counts once, exactly like a retried message.
+      client_id: z.string().min(8).max(64).optional(),
+    }),
+  );
+  const khatmaId = await currentKhatmaId(c.env, groupId);
+  if (!khatmaId) throw errors.notFound("No group khatma yet.");
+  const assignment = await c.env.DB.prepare(`SELECT * FROM group_khatma_assignments WHERE khatma_id = ? AND user_id = ?`)
+    .bind(khatmaId, user.id)
+    .first<any>();
+  if (!assignment) throw errors.notFound("You have no share in this khatma.");
+
+  const today = todayInCairo();
+  const now = nowIso();
+  const size = assignment.to_page - assignment.from_page + 1;
+  const already = await c.env.DB.prepare(`SELECT pages_read FROM group_khatma_assignments WHERE khatma_id = ? AND user_id = ?`)
+    .bind(khatmaId, user.id)
+    .first<{ pages_read: number }>();
+  const readSoFar = Math.min(already?.pages_read ?? 0, size);
+  // Reading past your share is not progress, it is a typo: the pages that land are the ones you have
+  // left, so the group total can never pass 604.
+  const applied = Math.min(body.pages, size - readSoFar);
+
+  if (body.client_id) {
+    const duplicate = await c.env.DB.prepare(
+      `SELECT 1 AS ok FROM group_khatma_reads WHERE khatma_id = ? AND user_id = ? AND client_id = ?`,
+    )
+      .bind(khatmaId, user.id, body.client_id)
+      .first();
+    if (duplicate) return c.json(await khatmaView(c, khatmaId, user.id));
+  }
+  if (applied > 0) {
+    const next = readSoFar + applied;
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `INSERT INTO group_khatma_reads (id, khatma_id, user_id, pages, read_on, client_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(newId(), khatmaId, user.id, applied, today, body.client_id ?? null, now),
+      c.env.DB.prepare(
+        `UPDATE group_khatma_assignments SET pages_read = ?, updated_at = ?, done_at = ?
+          WHERE khatma_id = ? AND user_id = ?`,
+      ).bind(next, now, next >= size ? now : null, khatmaId, user.id),
+    ]);
+    if (next >= size) await announceKhatma(c, groupId, khatmaId, "khatma_member_done");
+  }
+  return c.json(await khatmaView(c, khatmaId, user.id));
+});
 
 groupRoutes.get("/groups/:id/khatma", requireAuth, async (c) => {
   const groupId = c.req.param("id");

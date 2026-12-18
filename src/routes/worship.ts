@@ -10,25 +10,10 @@ import { enforceRateLimit } from "../lib/ratelimit";
 import { awardPoints, evaluateBadges } from "../domain/points";
 import { DEED_BY_ID, LIVE_DEEDS, deedsForDay } from "../domain/deeds";
 import { areFriends, ensureDirectConversation, isBlockedEitherWay } from "../lib/social";
+import { ramadanDayFor, todayInCairo } from "../lib/ramadan";
 
 const worship = new Hono<App>();
 
-const RAMADAN_START = "2027-02-18";
-
-function todayInCairo(): string {
-  try {
-    return new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Cairo" }).format(new Date());
-  } catch {
-    return new Date().toISOString().slice(0, 10);
-  }
-}
-
-function ramadanDayFor(date: string): number {
-  const start = Date.parse(`${RAMADAN_START}T00:00:00Z`);
-  const target = Date.parse(`${date}T00:00:00Z`);
-  const day = Math.floor((target - start) / 86400000) + 1;
-  return Math.min(30, Math.max(1, day));
-}
 
 function isValidDate(value: string): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`));

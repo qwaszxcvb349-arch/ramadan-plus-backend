@@ -919,6 +919,40 @@ Rate limited to 20 a minute per person.
   3. To change it, upload the new one and patch the id again, then `DELETE /media/{old_id}` to get
      the quota back. `PATCH /me { "avatar_media_id": null }` clears it without deleting the file.
 
+### Group khatma (رفيق الختمة)
+
+The plan is the server's, so two screens showing the same plan cannot disagree. 604 pages, split
+across the group's members; the split is stable - it never moves because somebody read.
+
+- `PUT /v1/groups/{id}/khatma` → `201` on the first call, `200` after that. With no body it splits
+  the book evenly: everyone gets `floor(604 / members)` pages and the **last member carries the
+  remainder** (`604 = 201 + 201 + 202` for three people). The owner (or an admin) may send a body
+  `{ assignments: [{ user_id, from_page, to_page }] }` to place shares by hand; a plain member may
+  send only their own single entry, and only that - anyone else's share, or a whole-plan split, is
+  `403`. Overlapping shares are `400`. Re-drawing an existing plan keeps its id and its read counts
+  (a share that shrinks caps the count and recomputes `done_at`).
+- `GET /v1/groups/{id}/khatma` → `404` before a plan exists, otherwise:
+  ```json
+  { "id": "…", "group_id": "…", "pages_total": 604, "pages_read": 402,
+    "distribution": [{ "user_id": "…", "display_name": "…", "from_page": 1, "to_page": 201,
+                       "read_pages": 201, "done_at": "2026-12-18T07:20:00.000Z" }],
+    "my_range": { "from": 202, "to": 402 },
+    "day": { "date": "2026-12-18", "read": 5, "target": 12 } }
+  ```
+  `distribution` (also repeated as `assignments` for the earlier shape) is ordered by page, so it
+  reads like the book. `day.read` is what this person read today in Cairo time; `day.target` is what
+  today asks of them - their remaining pages spread over Ramadan's remaining days - and `0` once
+  their share is finished.
+- `POST /v1/groups/{id}/khatma/read` `{ "pages": 5, "client_id"?: "…" }` → the same view. It counts
+  what is left of the share, never past it, so the group total cannot pass 604. `client_id` makes it
+  duplicate-safe: the same id twice is the same five pages. Finishing a share sets `done_at` and
+  sends `group.update { kind: "khatma_member_done" }` to the group's conversation.
+- `GET /v1/groups/{id}/members` carries `points`, `level` and `level_name_ar` per member, from the
+  same balance the rest of the app shows.
+
+All of it is members only: someone outside the group gets `404`, the same answer as a group that
+does not exist.
+
 ### Gifts
 
 - `GET /gifts/catalog` → `{ items: [{ id, name_ar, emoji, description_ar, category }] }` (server-owned list, رمضانية; symbolic, not currency).
