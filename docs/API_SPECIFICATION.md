@@ -938,6 +938,47 @@ message's `sender`, so a screen can draw its own Arabic fallback instead of a na
 the flag that fixes "the name turns into ضيف after the first message":** an app that finds it `true`
 should send the name it already has instead of leaving the guest label on every message it writes.
 
+### Writing progress up: `POST /v1/sync`
+
+The read half (`GET /v1/sync`) already existed. This is the write half: the state a phone has been
+keeping on its own, sent up in one call, with the account's token.
+
+```json
+POST /v1/sync
+{ "events": [
+  { "client_id": "…", "kind": "daily_deed",     "date": "2026-12-18", "deed_id": "deed-33" },
+  { "client_id": "…", "kind": "fajr_record",    "date": "2026-12-18" },
+  { "client_id": "…", "kind": "quran_page",     "date": "2026-12-18", "page": 42 },
+  { "client_id": "…", "kind": "morning_adhkar", "date": "2026-12-18" },
+  { "client_id": "…", "kind": "evening_adhkar", "date": "2026-12-18" },
+  { "client_id": "…", "kind": "wird_complete",  "date": "2026-12-18" },
+  { "client_id": "…", "kind": "tasbih_daily",   "date": "2026-12-18" }
+] }
+```
+
+**A client never sends points.** It names what happened; the server decides what it is worth from its
+own table (`quran_page` 5, `morning_adhkar`/`evening_adhkar` 10, `daily_deed` 15, `wird_complete` 20,
+`fajr_record` 25, `tasbih_daily` 5). An `amount` or `points` field in the body is ignored.
+
+**The same action cannot be counted twice.** Each award's source is built from the event's own facts -
+`{date}:{deed_id}`, `{date}:{page}`, `{date}:{kind}` - and never from the client's id, so a replay is
+the same award however many times the phone sends it and whatever `client_id` it makes up next. The
+unique index on `(user_id, kind, source_id)` is what enforces it, not the order the requests arrive in.
+
+```json
+200 { "applied": [{ "client_id": "…", "kind": "daily_deed", "source_id": "2026-12-18:deed-33",
+                    "points_awarded": 15, "duplicate": false }],
+      "refused": [{ "client_id": "…", "kind": "daily_deed", "reason": "not_assigned" }],
+      "points_awarded": 15, "balance": 15, "level": 1, "level_name_ar": "بداية الطريق",
+      "badges_unlocked": [], "synced_at": "2026-12-18T15:20:00.000Z", "point_values": { … } }
+```
+
+One bad event does not lose the others: `refused` says which and why (`not_assigned`,
+`deed_id_required`, `page_required`, `future_date`). A `kind` outside the list is a `400`. Without a
+token the call is `401` - and so is every write in the app; the per-feature routes
+(`POST /daily/{id}/complete`, `POST /fajr/records`, `POST /points/events`, `POST /groups/{id}/khatma/read`)
+stay, and this is the one call that does all of them at once.
+
 ### The username
 
 One unique handle per account, stored lowercase so uniqueness does not depend on how it was typed.

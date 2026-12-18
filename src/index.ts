@@ -29,9 +29,14 @@ import adminRoutes from "./routes/admin";
 import contactsRoutes from "./routes/contacts";
 import backupRoutes from "./routes/backup";
 import { purgeExpiredStatuses } from "./routes/statuses";
-import { getPointsSummary } from "./domain/points";
+import { POINT_VALUES, awardPoints, evaluateBadges, getPointsSummary } from "./domain/points";
+import { evaluateRewards } from "./domain/rewards";
 import { DEED_BY_ID } from "./domain/deeds";
 import { ensureAssignments } from "./routes/worship";
+import { parseJson } from "./lib/http";
+import { z } from "zod";
+import { enforceRateLimit } from "./lib/ratelimit";
+import { notify } from "./lib/notify";
 
 export { Inbox } from "./durable/inbox";
 export { CallRelay } from "./durable/call-relay";
@@ -173,6 +178,120 @@ app.get("/c/:handle", channelLandingPage);
  *
  * Bookmarks are paged: the newest 20 and a total, with `GET /quran/bookmarks` for the rest.
  */
+
+/**
+ * The write half of sync: the state a phone has been keeping on its own, sent up in one call.
+ *
+ * Points are never sent by a client - it names what happened ("I read page 42 today") and the server
+ * decides what that is worth, from its own table. The source of each award is built here from the
+ * event's own facts, never from the client's id, so the same deed on the same day is one award no
+ * matter how many times the phone replays it or what `client_id` it makes up next time.
+ *
+ * Nothing in the batch is all-or-nothing: one unknown kind does not lose the other nine events. Each
+ * result says whether it was applied or refused, and why.
+ */
+const syncEventSchema = z.object({
+  client_id: z.string().min(1).max(64).optional(),
+  kind: z.enum([
+    "daily_deed",
+    "fajr_record",
+    "quran_page",
+    "morning_adhkar",
+    "evening_adhkar",
+    "wird_complete",
+    "tasbih_daily",
+  ]),
+  date: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional(),
+  deed_id: z.string().max(40).optional(),
+  page: z.number().int().min(1).max(604).optional(),
+});
+
+app.post("/v1/sync", requireAuth, async (c) => {
+  const { user } = auth(c);
+  await enforceRateLimit(c.env, "sync-write", user.id, 120, 60);
+  const body = await parseJson(c, z.object({ events: z.array(syncEventSchema).min(1).max(200) }));
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Cairo" }).format(new Date());
+
+  const applied: any[] = [];
+  const refused: any[] = [];
+  let badges: string[] = [];
+
+  for (const event of body.events) {
+    const date = event.date ?? today;
+    if (date > today) {
+      refused.push({ client_id: event.client_id ?? null, kind: event.kind, reason: "future_date" });
+      continue;
+    }
+    // The identity of the award: what happened, and when. The client's own id is deliberately not
+    // part of it, because a replay is a new request carrying a new id.
+    let sourceId: string | null = null;
+    if (event.kind === "daily_deed") {
+      if (!event.deed_id) {
+        refused.push({ client_id: event.client_id ?? null, kind: event.kind, reason: "deed_id_required" });
+        continue;
+      }
+      const assignments = await ensureAssignments(c.env, user.id, date);
+      const assignment = assignments.find((a: any) => a.deed_id === event.deed_id);
+      if (!assignment) {
+        refused.push({ client_id: event.client_id ?? null, kind: event.kind, reason: "not_assigned" });
+        continue;
+      }
+      // Marking the deed done is what the deeds screen reads, so it moves with the award.
+      await c.env.DB.prepare(`UPDATE daily_assignments SET completed_at = COALESCE(completed_at, ?) WHERE id = ?`)
+        .bind(new Date().toISOString(), assignment.id)
+        .run();
+      sourceId = `${date}:${event.deed_id}`;
+    } else if (event.kind === "fajr_record") {
+      await c.env.DB.prepare(`INSERT OR IGNORE INTO fajr_records (user_id, date, created_at) VALUES (?, ?, ?)`)
+        .bind(user.id, date, new Date().toISOString())
+        .run();
+      sourceId = date;
+    } else if (event.kind === "quran_page") {
+      if (!event.page) {
+        refused.push({ client_id: event.client_id ?? null, kind: event.kind, reason: "page_required" });
+        continue;
+      }
+      sourceId = `${date}:${event.page}`;
+    } else {
+      // Once-a-day kinds: adhkar in the morning or the evening, the wird, and a day of tasbih.
+      sourceId = `${date}:${event.kind === "morning_adhkar" || event.kind === "evening_adhkar" ? event.kind : "day"}`;
+    }
+
+    const result = await awardPoints(c.env, user.id, event.kind, sourceId);
+    applied.push({
+      client_id: event.client_id ?? null,
+      kind: event.kind,
+      source_id: sourceId,
+      points_awarded: result.awarded,
+      duplicate: result.duplicate,
+    });
+    if (!result.duplicate) badges = await evaluateBadges(c.env, user.id);
+  }
+
+  const awarded = applied.reduce((sum, row) => sum + row.points_awarded, 0);
+  if (awarded > 0) {
+    await evaluateRewards(c.env, user.id);
+    const summary = await getPointsSummary(c.env, user.id);
+    notify(c, c.env, [user.id], "points.awarded", { amount: awarded, balance: summary.balance, kind: "sync" });
+  }
+  const summary = await getPointsSummary(c.env, user.id);
+  return c.json({
+    applied,
+    refused,
+    points_awarded: awarded,
+    balance: summary.balance,
+    level: summary.level,
+    level_name_ar: summary.level_name_ar,
+    badges_unlocked: badges,
+    // What a client should compare against: the same numbers `GET /sync` reads back.
+    synced_at: new Date().toISOString(),
+    point_values: POINT_VALUES,
+  });
+});
+
 app.get("/v1/sync", requireAuth, async (c) => {
   const { user } = auth(c);
   const date = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Cairo" }).format(new Date());

@@ -11,6 +11,8 @@ export const POINT_VALUES: Record<string, number> = {
   wird_complete: 20,
   fajr_record: 25,
   khatma_complete: 200,
+  // A day of tasbih, counted once however many times the phone replays it.
+  tasbih_daily: 5,
 };
 
 export const LEVELS = [0, 100, 300, 600, 1000, 1500, 2200, 3000, 4000, 5200, 6600, 8200, 10000];

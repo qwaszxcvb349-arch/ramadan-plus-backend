@@ -12,6 +12,8 @@ describe("points engine", () => {
       wird_complete: 20,
       fajr_record: 25,
       khatma_complete: 200,
+      // Added with the sync write path: a day of tasbih, counted once however often it is replayed.
+      tasbih_daily: 5,
     });
   });
 
