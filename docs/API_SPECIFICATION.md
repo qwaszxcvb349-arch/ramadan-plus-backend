@@ -938,6 +938,50 @@ message's `sender`, so a screen can draw its own Arabic fallback instead of a na
 the flag that fixes "the name turns into ضيف after the first message":** an app that finds it `true`
 should send the name it already has instead of leaving the guest label on every message it writes.
 
+### One person, several phones
+
+**The identity is `user.id`.** It is issued at sign-in, it is the same number on every device, and
+nothing else identifies a person. A `device_id` is a label the app sends so the server can address
+one installation for push and sessions - it is never an identity, and no route looks an account up
+by it. Every authenticated call carries a token for that `user.id`.
+
+`GET /v1/sync` returns it first, so a fresh install can say who it is instead of guessing:
+
+```json
+"identity": { "user_id": "01MA…", "account_type": "email", "email": "…", "username": "salem_22",
+              "display_name": "سالم" }
+```
+
+**Getting the second phone onto the same account.** Guest sign-in creates an account with no way in
+from anywhere else - its only handle is the device it started on. `POST /v1/auth/upgrade`
+(authenticated) puts an email and a password on **the same user id**, so nothing is lost and the new
+phone can sign in:
+
+```json
+POST /v1/auth/upgrade   { "email": "…", "password": "…", "display_name": "سالم"? }
+200 { "user": { … }, "recovery_code": "ABCD-EFGH-JKMN" }
+```
+Then on the new phone: `POST /v1/auth/email/login { email, password, device_id, platform }` → the same
+`user.id`, a second row in `GET /v1/auth/devices`, and its own token. `POST /v1/auth/upgrade` answers
+`409` if the account already signs in with an email or Google, or if that email belongs to somebody
+else. The recovery code is issued here for the same reason it is at registration: with no mail
+provider, it is the only way back in if the password is lost.
+
+**Merging after a week offline.** The rule is one line: **the server owns totals; a phone owns events.**
+A phone that was offline pushes its backlog with `POST /v1/sync` and then reads `GET /v1/sync`.
+
+- An event that the account already has comes back `duplicate: true` with `points_awarded: 0`; the
+  phone treats that as success, because the work is recorded either way.
+- An event the account did not have is applied, and the balance in the same response is the truth to
+  show. A phone never sends a balance, so a stale local number cannot overwrite a real one.
+- Pushing the same backlog twice changes nothing: the award's source is the event's own facts, not
+  the client's id.
+- Nothing is deleted by a push. A phone with an empty local state is an empty phone, not a reset.
+
+`GET /v1/sync` is the one read a fresh install needs - identity, points, level, settings, Quran
+position and bookmarks, khatma, the fajr days and streak, today's deeds, rewards - and the write side
+is `POST /v1/sync`. No install needs ten calls.
+
 ### Writing progress up: `POST /v1/sync`
 
 The read half (`GET /v1/sync`) already existed. This is the write half: the state a phone has been

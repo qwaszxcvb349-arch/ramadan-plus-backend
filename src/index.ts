@@ -310,9 +310,11 @@ app.get("/v1/sync", requireAuth, async (c) => {
     c.env.DB.prepare(`SELECT * FROM khatma_plans WHERE user_id = ? ORDER BY created_at DESC LIMIT 1`)
       .bind(user.id)
       .first<any>(),
-    c.env.DB.prepare(`SELECT COUNT(*) AS days FROM fajr_records WHERE user_id = ?`)
+    // The days themselves, not only how many: a second phone needs the streak, and the streak is
+    // which days, not a number somebody kept locally.
+    c.env.DB.prepare(`SELECT date FROM fajr_records WHERE user_id = ? ORDER BY date DESC LIMIT 400`)
       .bind(user.id)
-      .first<{ days: number }>(),
+      .all<{ date: string }>(),
     // Materialised here as well as in /daily/today: a second device's first call must not show an
     // empty deed list for a day the server has simply not been asked about yet.
     ensureAssignments(c.env, user.id, date),
@@ -325,9 +327,11 @@ app.get("/v1/sync", requireAuth, async (c) => {
       .bind(user.id, user.id, user.id, user.id)
       .first<any>(),
   ]);
+  const fajrDates = (fajr?.results ?? []).map((r: any) => r.date as string);
 
   return c.json({
     server_time: new Date().toISOString(),
+    synced_at: new Date().toISOString(),
     me: await serializeMe(c, c.env, user),
     points,
     settings: settings ?? null,
@@ -337,13 +341,38 @@ app.get("/v1/sync", requireAuth, async (c) => {
       bookmarks_total: bookmarkCount?.n ?? 0,
       khatma: khatma ?? null,
     },
-    fajr_days: fajr?.days ?? 0,
+    // Who this account is, said plainly, so a fresh install knows it is the same person and not a
+    // lookalike. The id is the identity; a device id never was.
+    identity: {
+      user_id: user.id,
+      account_type: user.account_type,
+      email: user.email ?? null,
+      username: user.username ?? null,
+      display_name: user.display_name,
+    },
+    fajr_days: fajrDates.length,
+    fajr: { total_days: fajrDates.length, streak_days: fajrStreak(fajrDates), dates: fajrDates.slice(0, 30) },
     daily: { date, items: (deeds ?? []).map(deedViewForSync) },
     rewards: rewards ?? { badges: 0, titles: 0, frames: 0, certificates: 0 },
     friends_changed: true,
     cursor: new Date().toISOString(),
   });
 });
+
+/** Consecutive days up to the newest one. One definition, shared by the fajr screen and sync. */
+function fajrStreak(datesNewestFirst: string[]): number {
+  if (datesNewestFirst.length === 0) return 0;
+  const set = new Set(datesNewestFirst);
+  let cursor = new Date(`${datesNewestFirst[0]}T00:00:00Z`);
+  let streak = 0;
+  for (;;) {
+    const key = cursor.toISOString().slice(0, 10);
+    if (!set.has(key)) break;
+    streak += 1;
+    cursor = new Date(cursor.getTime() - 86400000);
+  }
+  return streak;
+}
 
 /** The same shape /daily/today returns, so a client parses one deed shape wherever it sees one. */
 function deedViewForSync(row: any) {
