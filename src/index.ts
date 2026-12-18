@@ -109,10 +109,24 @@ app.get("/v1/config", (c) =>
   c.json({
     assistant_enabled: true,
     gifts_catalog_version: "1",
+    // One source for the numbers the app shows and enforces. If the server's limit and the app's
+    // differ, the app refuses a file the server would have taken, or sends one it refuses.
     max_media_bytes: {
       image: Number(c.env.MEDIA_MAX_IMAGE_BYTES ?? 8388608),
       voice: Number(c.env.MEDIA_MAX_VOICE_BYTES ?? 5242880),
       sticker: Number(c.env.MEDIA_MAX_STICKER_BYTES ?? 1048576),
+      video: Number(c.env.MEDIA_MAX_VIDEO_BYTES ?? 26214400),
+      document: Number(c.env.MEDIA_MAX_DOCUMENT_BYTES ?? 10485760),
+    },
+    media_quota: {
+      bytes: Number(c.env.MEDIA_USER_QUOTA_BYTES ?? 20971520),
+      items: Number(c.env.MEDIA_USER_QUOTA_ITEMS ?? 200),
+    },
+    media_types: {
+      image: ["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"],
+      voice: ["audio/mp4", "audio/x-m4a", "audio/aac", "audio/mpeg", "audio/ogg", "audio/wav", "audio/webm", "audio/opus"],
+      sticker: ["image/webp", "image/png"],
+      video: ["video/mp4", "video/quicktime"],
     },
     realtime: "websocket",
   }),

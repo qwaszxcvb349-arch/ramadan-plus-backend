@@ -14,8 +14,18 @@ const mediaRoutes = new Hono<App>();
 export const STATUS_TTL_SECONDS = 24 * 60 * 60;
 
 const ALLOWED: Record<string, { mime: string[]; limitKey: string }> = {
-  image: { mime: ["image/jpeg", "image/png", "image/webp"], limitKey: "MEDIA_MAX_IMAGE_BYTES" },
-  voice: { mime: ["audio/mp4", "audio/m4a", "audio/aac", "audio/mpeg", "audio/ogg"], limitKey: "MEDIA_MAX_VOICE_BYTES" },
+  // An iPhone sends HEIC by default, so a list without it refuses every photo an iPhone user takes.
+  image: {
+    mime: ["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"],
+    limitKey: "MEDIA_MAX_IMAGE_BYTES",
+  },
+  // What a phone's own recorder produces. Android and iOS both write voice into an MP4 container, so
+  // the container cannot decide: `sniffMime` looks for a real video track and calls it audio when
+  // there is none. Refusing `video/mp4` outright is what broke every voice note.
+  voice: {
+    mime: ["audio/mp4", "audio/x-m4a", "audio/aac", "audio/mpeg", "audio/ogg", "audio/wav", "audio/webm", "audio/opus"],
+    limitKey: "MEDIA_MAX_VOICE_BYTES",
+  },
   sticker: { mime: ["image/webp", "image/png"], limitKey: "MEDIA_MAX_STICKER_BYTES" },
   // Video, so that a view-once video has something to seal. QuickTime is included because the
   // Android picker hands .mov files through unchanged.
@@ -35,6 +45,35 @@ const ALLOWED: Record<string, { mime: string[]; limitKey: string }> = {
   },
 };
 
+
+/**
+ * Which media tracks a container actually holds.
+ *
+ * The brand in the first bytes says what wrote the file, not what is inside it: Android's recorder
+ * writes `mp42` for a voice note, and iOS writes `M4A ` for one. The only honest answer is to look
+ * for a track header (`hdlr`) whose handler type is `vide` or `soun`. A file with a real video track
+ * is video; a file with only a sound track is a voice note, whatever it is called.
+ */
+export function containerTracks(bytes: Uint8Array): { video: boolean; audio: boolean } {
+  const ascii = (at: number) =>
+    String.fromCharCode(bytes[at] ?? 0, bytes[at + 1] ?? 0, bytes[at + 2] ?? 0, bytes[at + 3] ?? 0);
+  let video = false;
+  let audio = false;
+  // The header sits in `moov`, which is normally near the front but can be at the end of a file the
+  // recorder finished writing. Scan what was uploaded; the cap keeps a huge file from costing more
+  // than one pass.
+  const end = Math.min(bytes.length - 16, 4 * 1024 * 1024);
+  for (let i = 0; i < end; i += 1) {
+    if (bytes[i] !== 0x68 || bytes[i + 1] !== 0x64 || bytes[i + 2] !== 0x6c || bytes[i + 3] !== 0x72) continue;
+    // hdlr: size(4) 'hdlr'(4) version+flags(4) pre_defined(4) handler_type(4)
+    const handler = ascii(i + 12);
+    if (handler === "vide") video = true;
+    else if (handler === "soun") audio = true;
+    if (video) break;
+  }
+  return { video, audio };
+}
+
 /** Sniff the real type from magic bytes. The client's Content-Type is a claim, not evidence. */
 export function sniffMime(bytes: Uint8Array): string | null {
   const startsWith = (...sig: number[]) => sig.every((b, i) => bytes[i] === b);
@@ -53,9 +92,15 @@ export function sniffMime(bytes: Uint8Array): string | null {
   if (startsWith(0x50, 0x4b, 0x03, 0x04)) return "application/zip";
   if (startsWith(0x49, 0x44, 0x33)) return "audio/mpeg";
   if (bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
-    // An MP4 container is used for both voice notes and video. The brand at offset 8 is what tells
-    // them apart: "M4A " is an audio-only file, anything else here is video.
+    // A `ftyp` box: MP4, M4A, QuickTime or HEIF, and the brand is only a claim about the container.
     const brand = String.fromCharCode(bytes[8] ?? 0, bytes[9] ?? 0, bytes[10] ?? 0, bytes[11] ?? 0);
+    // HEIF/HEIC is what an iPhone camera produces.
+    if (["heic", "heix", "hevc", "heim", "heis", "hevm", "hevs"].includes(brand)) return "image/heic";
+    if (["mif1", "msf1"].includes(brand)) return "image/heif";
+    const tracks = containerTracks(bytes);
+    if (tracks.video) return brand === "qt  " ? "video/quicktime" : "video/mp4";
+    // No video track at all: this is a voice note in an MP4 wrapper, whichever brand wrote it.
+    if (tracks.audio) return "audio/mp4";
     if (brand === "qt  ") return "video/quicktime";
     if (brand.startsWith("M4A") || brand.startsWith("mp4a")) return "audio/mp4";
     return "video/mp4";
@@ -131,12 +176,28 @@ mediaRoutes.post("/media", requireAuth, async (c) => {
   if (kind === "document" && !filename) throw errors.validation({ file: "A document needs a file name." });
 
   const limit = Number((c.env as any)[rule.limitKey] ?? 8 * 1024 * 1024);
-  if (file.size > limit) throw errors.tooLarge(`File exceeds ${limit} bytes.`);
+  if (file.size > limit) {
+    throw errors.tooLarge(
+      `الملف أكبر من المسموح (${Math.floor(limit / (1024 * 1024))} ميجا). جرّب ملف أصغر.`,
+    );
+  }
 
   const bytes = new Uint8Array(await file.arrayBuffer());
   const mime = sniffMime(bytes);
-  if (!mime) throw errors.unsupportedType("Unrecognised file contents.");
-  if (!rule.mime.includes(mime)) throw errors.unsupportedType(`${mime} is not allowed for ${kind}.`);
+  if (!mime) {
+    throw errors.unsupportedType("مش عارفين نوع الملف ده. جرّب صورة أو تسجيل صوتي عادي.");
+  }
+  if (!rule.mime.includes(mime)) {
+    // Say what is wrong in words a person can act on, not a mime type they cannot read.
+    const tracks = containerTracks(bytes);
+    if (kind === "voice" && tracks.video) {
+      throw errors.unsupportedType("ده فيديو فيه صورة، مش تسجيل صوتي. ابعت الفيديو من زر الصورة، أو سجّل الصوت تاني.");
+    }
+    if (kind === "image" && mime.startsWith("audio/")) {
+      throw errors.unsupportedType("ده ملف صوت، مش صورة.");
+    }
+    throw errors.unsupportedType("النوع ده مش مسموح هنا. جرّب صيغة تانية (صورة JPG أو PNG، أو تسجيل صوتي).");
+  }
 
   // Per-user quota. The free plan gives 1 GB of KV for the whole project, and one person with a
   // loop could fill it, so the limit is on the account rather than on the request: total bytes and

@@ -1077,6 +1077,33 @@ through the normal media route, is quoted without its media, and produces an Ope
 the opener has read receipts on, and that receipt is a separate field from the server's own state: with receipts off the
 sender's row does not flip even though the bytes are gone. The full contract, including every refusal code, is in that file.
 
+## 6d.1 Which files the server takes
+
+The type is read from the bytes, never from the client's `Content-Type`, and the answer is what a
+phone actually produces:
+
+| kind | accepted | limit |
+| --- | --- | --- |
+| `image` | `image/jpeg`, `image/png`, `image/webp`, **`image/heic`, `image/heif`** (what an iPhone camera writes) | 8 MB |
+| `voice` | `audio/mp4`, `audio/x-m4a`, `audio/aac`, `audio/mpeg`, `audio/ogg`, `audio/wav`, `audio/webm`, `audio/opus` | 5 MB |
+| `sticker` | `image/webp`, `image/png` | 1 MB |
+| `video` | `video/mp4`, `video/quicktime` | 25 MB |
+| `document` | PDF, DOCX, XLSX, PPTX, ZIP, plain text | 10 MB |
+
+**A voice note in an MP4 container is audio, and the container does not decide it.** Android's
+recorder writes `mp42`, iOS writes `M4A `, and both wrap a sound track in an MP4 file. The server
+reads the track headers: a file with a real `vide` track is video, a file with only a `soun` track is
+a voice note, whatever the brand says. This is what used to refuse every voice note with
+`video/mp4 is not allowed for voice`.
+
+Nothing executable is accepted, and a file whose contents are not recognised is refused. **Every
+refusal is an Arabic sentence a person can act on** - "ده فيديو فيه صورة، مش تسجيل صوتي" for a video
+sent as voice, "الملف أكبر من المسموح (٨ ميجا)" for size - never a mime type on its own.
+
+`GET /v1/config` publishes the same numbers and the same accepted types under `max_media_bytes`,
+`media_quota` and `media_types`, so the app reads them instead of hardcoding a second copy that can
+drift. The account quota is 50 MB and 200 files, freed by `DELETE /media/{id}`.
+
 ## 6e. Group reminder delivery
 
 `POST /v1/groups/{id}/reminders` stores a reminder; delivery is the server's, on a ten-minute cron,

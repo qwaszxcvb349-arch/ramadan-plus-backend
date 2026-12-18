@@ -32,6 +32,9 @@ export interface Env {
   MEDIA_MAX_DOCUMENT_BYTES: string;
   /** The whole project shares this; the free KV plan is 1 GB. */
   MEDIA_TOTAL_CEILING_BYTES: string;
+  /** What one account may keep. Defaults: 50 MB and 200 files, and `/v1/config` publishes both. */
+  MEDIA_USER_QUOTA_BYTES?: string;
+  MEDIA_USER_QUOTA_ITEMS?: string;
   /** Service token for the developer agent that reads and closes self-heal incidents. Unset disables those routes. */
   SELF_HEAL_TOKEN?: string;
   /**
