@@ -20,9 +20,17 @@ does not end sessions that were already issued, and it does not unmake accounts 
 | Group memberships held by those accounts | 5 |
 
 Every one of the 12 accounts was created inside the open window; there are no older ones. Eleven of
-the twelve numbers are in an obvious test range. One is not, and it was created on 2026-12-14 - the
-first day the route worked. That one deserves a human look: if it is a real number, somebody signed
-in with it during the window.
+the twelve numbers are in an obvious test range. One is not in the test range, and it was created on 2026-12-14 - the
+first day the route worked.
+
+**That one is identified: it was our own test, not an outsider.** The transcript of this project's
+own session at 2026-12-14 09:19:14 UTC+2 records the live check of the phone route with that number,
+and the answer it got back (`code_undelivered`, a six-digit code, `test: true`). The account is the
+row that check created. Nothing came in through the open window from outside that we can find.
+
+The lesson is worth keeping: a live check against production creates real rows, and an audit six days
+later cannot tell a probe from an intruder unless the probe was written down. That is why
+`docs/PROBE_ACCOUNTS.md` exists and why new probes should carry the test-account header.
 
 ## What was done
 
