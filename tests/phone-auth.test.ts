@@ -1,6 +1,6 @@
 import { env, fetchMock } from "cloudflare:test";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { api, newUser } from "./helpers";
+import { api, befriend, newUser } from "./helpers";
 import { hashToken } from "../src/routes/phone-auth";
 import { whatsappConfig, whatsappNumber } from "../src/lib/whatsapp";
 
@@ -215,7 +215,7 @@ describe("finding an account by number, and messaging your own", () => {
     expect(partial.status).toBe(400);
   });
 
-  it("opens a conversation by number with somebody who is not a friend, and a chat with yourself", async () => {
+  it("refuses a conversation with a stranger by number, and allows a chat with yourself", async () => {
     const me = await newUser("أنا");
     const other = await newUser("آخر");
     const otherPhone = "+201000000007";
@@ -223,16 +223,42 @@ describe("finding an account by number, and messaging your own", () => {
       .bind(otherPhone, other.id, new Date().toISOString(), new Date().toISOString())
       .run();
 
-    // Not friends, and it still opens: knowing the number is enough, the way WhatsApp works.
+    // Knowing the number is not enough: this is a family-and-friends app, not a directory.
+    const refused = await api("/conversations/direct", { method: "POST", token: me.token, body: { phone: otherPhone } });
+    expect(refused.status).toBe(403);
+    expect(refused.body.error.code).toBe("not_connected");
+
+    // A friend opens the same conversation, and so does a group the two of us are in.
+    await befriend(me, other);
     const opened = await api("/conversations/direct", { method: "POST", token: me.token, body: { phone: otherPhone } });
     expect(opened.status).toBe(200);
     expect(opened.body.peer.id).toBe(other.id);
 
-    const sent = await api(`/conversations/${opened.body.id}/messages`, {
-      token: me.token,
-      body: { client_id: "stranger-msg-1", type: "text", body: "أهلاً" },
-    });
-    expect(sent.status).toBe(201);
+    // And a chat with yourself needs no relationship at all.
+    const self = await api("/conversations/direct", { method: "POST", token: me.token, body: { user_id: me.id } });
+    expect(self.status).toBe(200);
+    expect(self.body.peer.is_self).toBe(true);
+  });
+
+  it("lets two members of the same group talk without being friends", async () => {
+    const owner = await newUser("مالك");
+    const a = await newUser("أ");
+    const b = await newUser("ب");
+    const group = await api("/groups", { token: owner.token, body: { name: "جروب", visibility: "private" } });
+    for (const member of [a, b]) {
+      await befriend(owner, member);
+      const invite = await api(`/groups/${group.body.id}/invites`, { token: owner.token, body: { user_ids: [member.id] } });
+      expect(invite.status).toBe(201);
+      const accepted = await api(`/groups/invites/${invite.body.created[0]}/accept`, {
+        method: "POST",
+        token: member.token,
+        body: {},
+      });
+      expect(accepted.status).toBe(200);
+    }
+    const opened = await api("/conversations/direct", { method: "POST", token: a.token, body: { user_id: b.id } });
+    expect(opened.status).toBe(200);
+    expect(opened.body.peer.id).toBe(b.id);
   });
 
   it("messages your own number end to end: send, arrive on the second session, persist", async () => {

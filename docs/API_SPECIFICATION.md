@@ -734,6 +734,13 @@ non-member gets `404` from all of them, so the routes never confirm that a group
   - A duplicate number is not an error: it is checked once and `checked` counts distinct numbers.
   - A suspended account never matches. Your own number matches you, with `is_self: true`.
 - `POST /conversations/group` `{ "group_id": "..." }` → `200 Conversation` (members only).
+- `POST /conversations/direct` `{ "user_id": "..." }` or `{ "phone": "+20..." }` → `200 Conversation`.
+  **Who may open one:** yourself (always), a friend, somebody you already have a conversation with
+  (so an old thread still opens after an unfriend), or somebody you share a group with. Anything else
+  is `403 not_connected` with an Arabic sentence. Knowing a number is not enough - this is a family
+  and friends app, not a directory, and without this check any new account could open a thread with
+  anybody and start sending.
+
 - `GET /conversations?cursor=` → list ordered by `last_message_at` desc, each with `last_message` (trimmed), `unread_count`, `peer` (for direct) or `group` (for group).
 - `GET /conversations/{conversation_id}` → `Conversation` with members.
 - `GET /conversations/{conversation_id}/messages?cursor=&limit=50` → newest first; `cursor` pages backwards in time. The answer carries `has_more`.

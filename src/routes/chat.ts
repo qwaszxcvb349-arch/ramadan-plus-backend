@@ -466,6 +466,47 @@ chat.post("/conversations/direct", requireAuth, async (c) => {
   const peer = await c.env.DB.prepare(`SELECT id, is_suspended FROM users WHERE id = ?`).bind(peerId).first<any>();
   if (!peer || peer.is_suspended === 1) throw errors.notFound("No account has that number.");
   if (peerId !== user.id && (await isBlockedEitherWay(c.env, user.id, peerId))) throw errors.forbidden("Not available.");
+
+  /**
+   * Who may open a conversation with whom.
+   *
+   * This is a family-and-friends app, not a directory: without a check, anybody who makes an account
+   * can open a thread with anybody whose id they can guess and start sending. A thread needs one of
+   * three things behind it - a friendship, a conversation that already exists (so an old thread still
+   * opens after an unfriend), or a group the two of you are both in. A chat with yourself needs none.
+   *
+   * If "message somebody by number" ever comes back, it comes back with the other side's consent,
+   * not by removing this.
+   */
+  if (peerId !== user.id) {
+    const existing = await c.env.DB.prepare(
+      `SELECT c.id FROM conversations c
+         JOIN conversation_members a ON a.conversation_id = c.id AND a.user_id = ?1
+         JOIN conversation_members b ON b.conversation_id = c.id AND b.user_id = ?2
+        WHERE c.group_id IS NULL LIMIT 1`,
+    )
+      .bind(user.id, peerId)
+      .first<{ id: string }>();
+    if (!existing) {
+      const friends = await areFriends(c.env, user.id, peerId);
+      if (!friends) {
+        const shared = await c.env.DB.prepare(
+          `SELECT 1 AS ok FROM group_members mine
+             JOIN group_members theirs ON theirs.group_id = mine.group_id
+            WHERE mine.user_id = ? AND theirs.user_id = ? LIMIT 1`,
+        )
+          .bind(user.id, peerId)
+          .first<{ ok: number }>();
+        if (!shared) {
+          throw errors.coded(
+            "not_connected",
+            403,
+            "مفيش بينكم صداقة ولا جروب مشترك، فمش ممكن تبدأ محادثة. ابعت طلب صداقة الأول.",
+          );
+        }
+      }
+    }
+  }
   const id = await ensureDirectConversation(c.env, user.id, peerId);
   return c.json(await conversationView(c, id));
 });

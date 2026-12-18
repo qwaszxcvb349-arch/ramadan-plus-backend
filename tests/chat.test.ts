@@ -728,6 +728,7 @@ describe("catching up after a dropped socket", () => {
   it("answers everything after since_seq, oldest first, and says whether to ask again", async () => {
     const a = await newUser("أ");
     const b = await newUser("ب");
+    await befriend(a, b);
     const conv = await api("/conversations/direct", { token: a.token, body: { user_id: b.id } });
     const id = conv.body.id;
     const sent: string[] = [];

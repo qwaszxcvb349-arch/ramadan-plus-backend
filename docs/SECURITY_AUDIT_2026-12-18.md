@@ -42,6 +42,18 @@ while the route is closed, and deleting them would delete real messages that oth
 When phone sign-in is turned back on, those accounts must be treated as unverified: their numbers
 were never proven, and a returning person claiming one should have to prove it again.
 
+The twelve, by account id, so the list is checkable without putting anybody's number in a file:
+
+```
+01M9SPPZ6J26M3ETDWDA62EQ3X   01MA2DV763M8A0JVWBRHKQ3B3F
+01M9VXMQZBFZEFKMGJAKB32EQ3   01MA2DW324CRWQC59506Y9PRTV
+01MA2DCRGZS3C76VS86BHSP7HN   01MA2E43CZBETAX78TQTP9X852
+01MA2DEK957J4M36VYR60SMHBE   01MA2E75S9W0CK6S0JYXMBE73R
+01MA2DQA01HXHEAJ36SPFDQ16B   01MA2E7JV1NKMVG8RFF9ZN6T5Q
+                             01MA2E88Q9BJEGSMDZ21VWYQ7P
+                             01MA2E982FEH9XAC53XJHVBSK0
+```
+
 **The rule for the release gate, written down because it is the mistake that opened this:** an OTP
 delivered by **email proves control of that email address, not of the phone number** it is typed
 next to. A flow that asks for a number and then emails a code to any address the caller supplies
