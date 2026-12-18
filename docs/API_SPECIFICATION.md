@@ -1065,6 +1065,21 @@ its owner has created is `1`, not `0`. It is on `GET /groups`, `GET /groups/{id}
 responses, and now on `GET /groups/{id}/members` too, counted from the same rows as the list it
 returns, so a header and a list cannot disagree.
 
+### The deed catalogue
+
+`GET /v1/deeds/catalog` → the 45 live deeds, in order, read-only:
+
+```json
+{ "items": [{ "deed_id": "deed-01", "title_ar": "قراءة صفحة من القرآن",
+              "description_ar": "اقرأ صفحة كاملة بترتيل، ولو على مهل.", "points": 15 }, …],
+  "total": 45, "version": "1" }
+```
+
+The app shows the server's names instead of keeping its own list: a second list with its own wording
+is how a deed gets displayed under one name and scored under another. `version` only changes if the
+catalogue does, so a client can cache it. Nothing here decides an assignment or a point - today's
+thirty still come from `GET /v1/daily/today`.
+
 ### Group khatma (رفيق الختمة)
 
 The plan is the server's, so two screens showing the same plan cannot disagree. 604 pages, split

@@ -1,3 +1,4 @@
+import { api, newUser } from "./helpers";
 import { describe, expect, it } from "vitest";
 import { DEED_BY_ID, LIVE_DEEDS, RETIRED_DEEDS, deedsForDay } from "../src/domain/deeds";
 import migration from "../schema/migrations/0009_deed_catalogue.sql?raw";
@@ -133,5 +134,27 @@ describe("daily deed rotation", () => {
 
   it("gives different users different rotations", () => {
     expect(deedsForDay("user-a", 1)).not.toEqual(deedsForDay("user-b", 1));
+  });
+});
+
+describe("the deed catalogue", () => {
+  it("returns all 45 live deeds in order, with the server's own names", async () => {
+    const user = await newUser("سالم");
+    const res = await api("/deeds/catalog", { token: user.token });
+    expect(res.status).toBe(200);
+    expect(res.body.total).toBe(45);
+    expect(res.body.items).toHaveLength(45);
+    expect(res.body.items[0]).toMatchObject({ deed_id: "deed-01", title_ar: "قراءة صفحة من القرآن", points: 15 });
+    expect(res.body.items[44].deed_id).toBe("deed-45");
+    // In order, and every id is the live form (a dash), never the retired underscore form.
+    expect(res.body.items.map((d: any) => d.deed_id)).toEqual(
+      Array.from({ length: 45 }, (_, i) => `deed-${String(i + 1).padStart(2, "0")}`),
+    );
+    expect(res.body.items.every((d: any) => typeof d.title_ar === "string" && d.title_ar.length > 0)).toBe(true);
+  });
+
+  it("is closed to nobody signed in, like the rest of the account's reads", async () => {
+    const res = await api("/deeds/catalog");
+    expect(res.status).toBe(401);
   });
 });

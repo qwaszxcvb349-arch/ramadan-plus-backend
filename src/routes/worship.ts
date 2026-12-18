@@ -7,7 +7,7 @@ import { errors, nowIso, parseJson } from "../lib/http";
 import { newId } from "../lib/ids";
 import { notify } from "../lib/notify";
 import { enforceRateLimit } from "../lib/ratelimit";
-import { awardPoints, evaluateBadges } from "../domain/points";
+import { POINT_VALUES, awardPoints, evaluateBadges } from "../domain/points";
 import { DEED_BY_ID, LIVE_DEEDS, deedsForDay } from "../domain/deeds";
 import { areFriends, ensureDirectConversation, isBlockedEitherWay } from "../lib/social";
 import { ramadanDayFor, todayInCairo } from "../lib/ramadan";
@@ -69,6 +69,27 @@ worship.get("/daily/today", requireAuth, async (c) => {
   const date = todayInCairo();
   const rows = await ensureAssignments(c.env, user.id, date);
   return c.json({ date, ramadan_day: ramadanDayFor(date), items: rows.map(deedView) });
+});
+
+/**
+ * The whole catalogue, for a screen that lists the deeds rather than only today's thirty.
+ *
+ * The app shows what the server assigns, so it needs the server's names - a second list in the app
+ * with its own wording is how a deed ends up displayed under one name and scored under another.
+ * Read-only: nothing here decides an assignment or a point.
+ */
+worship.get("/deeds/catalog", requireAuth, async (c) => {
+  return c.json({
+    items: LIVE_DEEDS.map((deed) => ({
+      deed_id: deed.id,
+      title_ar: deed.title_ar,
+      description_ar: deed.description_ar,
+      points: POINT_VALUES.daily_deed ?? 15,
+    })),
+    total: LIVE_DEEDS.length,
+    // Fixed for now: the ids are stable, so a client can cache the list and only refresh on a bump.
+    version: "1",
+  });
 });
 
 worship.post("/daily/:assignmentId/complete", requireAuth, async (c) => {
