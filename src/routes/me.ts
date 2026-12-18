@@ -1,9 +1,11 @@
 import { Hono } from "hono";
 import { z } from "zod";
+import type { Context } from "hono";
 import type { App } from "../types";
 import { auth, getUserById, mapSettings, requireAuth, serializeMe } from "../lib/auth";
+import type { UserRow } from "../lib/auth";
 import { deleteAccount } from "../lib/account";
-import { errors, nowIso, parseJson } from "../lib/http";
+import { ApiError, errors, nowIso, parseJson } from "../lib/http";
 import { newCode } from "../lib/ids";
 import { enforceRateLimit } from "../lib/ratelimit";
 import { normalizeUsername, validateUsername } from "../domain/usernames";
@@ -21,12 +23,18 @@ me.patch("/me", requireAuth, async (c) => {
     c,
     z.object({
       display_name: z.string().min(1).max(60).optional(),
+      // The unique handle, settable from the profile screen in the same call as the rest of it.
+      username: z.string().min(1).max(40).optional(),
       bio: z.string().max(300).optional(),
       avatar_media_id: z.string().max(40).nullable().optional(),
       country: z.string().max(60).optional(),
       timezone: z.string().max(60).optional(),
     }),
   );
+  if (body.username !== undefined) {
+    await enforceRateLimit(c.env, "username", user.id, 5, 60);
+    await setUsername(c, user, body.username);
+  }
   if (body.avatar_media_id) {
     const owned = await c.env.DB.prepare(`SELECT id FROM media WHERE id = ? AND owner_id = ?`)
       .bind(body.avatar_media_id, user.id)
@@ -55,32 +63,75 @@ me.patch("/me", requireAuth, async (c) => {
   return c.json(await serializeMe(c, c.env, fresh!));
 });
 
+
+/** The Arabic sentence for each reason a username cannot be used. The code travels beside it. */
+const USERNAME_MESSAGES: Record<string, string> = {
+  pattern: "الاسم لازم يكون من ٣ لـ٢٠ حرف: حروف إنجليزي صغيرة أو أرقام أو _ بس.",
+  reserved: "الاسم ده محجوز. جرّب اسم تاني.",
+  taken: "الاسم ده متاخد. جرّب اسم تاني.",
+};
+
+/**
+ * Set the one username this account owns.
+ *
+ * Stored lowercase, so uniqueness is case-insensitive without a second index, and the rule is
+ * checked here once for both doors - `PATCH /me` and `PUT /me/username` - so the two cannot drift.
+ */
+async function setUsername(c: Context<App>, user: UserRow, raw: string) {
+  const name = normalizeUsername(raw);
+  const problem = validateUsername(name);
+  if (problem) {
+    const message = USERNAME_MESSAGES[problem] ?? USERNAME_MESSAGES.pattern!;
+    // The sentence is Arabic and top-level, because it is shown to a person; the field copy stays
+    // for a client that already reads `fields`, and `reason` for one that branches on the rule.
+    throw new ApiError("username_invalid", 400, message, { reason: problem, fields: { username: message } });
+  }
+  if (user.username === name) return user;
+
+  const recent = user.username_changed_at ? Date.now() - new Date(user.username_changed_at).getTime() : Infinity;
+  if (recent < 30 * 24 * 60 * 60 * 1000 && user.username_change_count >= 3) {
+    throw new ApiError("username_change_limit", 403, "غيّرت اسمك كتير الشهر ده. جرّب تاني الشهر الجاي.");
+  }
+
+  const taken = await c.env.DB.prepare(`SELECT id FROM users WHERE username = ?`).bind(name).first<{ id: string }>();
+  if (taken && taken.id !== user.id) {
+    throw errors.conflict(USERNAME_MESSAGES.taken!, { reason: "taken", username: name });
+  }
+  try {
+    await c.env.DB.prepare(
+      `UPDATE users SET username = ?, username_changed_at = ?, username_change_count = username_change_count + 1, updated_at = ? WHERE id = ?`,
+    )
+      .bind(name, nowIso(), nowIso(), user.id)
+      .run();
+  } catch (err) {
+    // Two people claiming the same name in the same instant: the unique index decides, and the one
+    // who lost gets the same 409 the check above would have given them.
+    if (/UNIQUE constraint failed/i.test(err instanceof Error ? err.message : String(err))) {
+      throw errors.conflict(USERNAME_MESSAGES.taken!, { reason: "taken", username: name });
+    }
+    throw err;
+  }
+  const fresh = await getUserById(c.env, user.id);
+  if (!fresh) throw errors.internal();
+  return fresh;
+}
+
 me.put("/me/username", requireAuth, async (c) => {
   const { user } = auth(c);
   await enforceRateLimit(c.env, "username", user.id, 5, 60);
   const body = await parseJson(c, z.object({ username: z.string().min(1).max(40) }));
-  const name = normalizeUsername(body.username);
+  return c.json(await serializeMe(c, c.env, await setUsername(c, user, body.username)));
+});
+
+me.get("/usernames/:name/available", async (c) => {
+  await enforceRateLimit(c.env, "username-check", c.req.header("cf-connecting-ip") ?? "anon", 20, 60);
+  const name = normalizeUsername(c.req.param("name"));
   const problem = validateUsername(name);
-  if (problem === "pattern") throw errors.validation({ username: "3-20 characters, letters, digits and underscore." });
-  if (problem === "reserved") throw errors.validation({ username: "That username is reserved." });
-
-  if (user.username === name) return c.json(await serializeMe(c, c.env, user));
-
-  const recent = user.username_changed_at ? Date.now() - new Date(user.username_changed_at).getTime() : Infinity;
-  if (recent < 30 * 24 * 60 * 60 * 1000 && user.username_change_count >= 3) {
-    throw errors.forbidden("Username change limit reached for this month.");
-  }
-
-  const taken = await c.env.DB.prepare(`SELECT id FROM users WHERE username = ?`).bind(name).first<{ id: string }>();
-  if (taken && taken.id !== user.id) throw errors.conflict("Username already taken.");
-
-  await c.env.DB.prepare(
-    `UPDATE users SET username = ?, username_changed_at = ?, username_change_count = username_change_count + 1, updated_at = ? WHERE id = ?`,
-  )
-    .bind(name, nowIso(), nowIso(), user.id)
-    .run();
-  const fresh = await getUserById(c.env, user.id);
-  return c.json(await serializeMe(c, c.env, fresh!));
+  if (problem) return c.json({ username: name, available: false, reason: problem });
+  const taken = await c.env.DB.prepare(`SELECT id FROM users WHERE username = ?`).bind(name).first();
+  // The answer is a yes or a no about a name somebody typed, and nothing else: no id, no hint about
+  // who holds it, so this cannot be used to look people up.
+  return c.json({ username: name, available: !taken, reason: taken ? "taken" : null });
 });
 
 me.get("/usernames/check", async (c) => {

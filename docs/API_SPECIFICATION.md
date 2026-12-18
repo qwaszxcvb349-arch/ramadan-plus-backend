@@ -938,6 +938,27 @@ message's `sender`, so a screen can draw its own Arabic fallback instead of a na
 the flag that fixes "the name turns into ضيف after the first message":** an app that finds it `true`
 should send the name it already has instead of leaving the guest label on every message it writes.
 
+### The username
+
+One unique handle per account, stored lowercase so uniqueness does not depend on how it was typed.
+Nullable: every account that existed before this keeps `username: null` until it picks one.
+
+- `PATCH /me { "username": "abd_ullah_7" }` and `PUT /me/username { "username": "…" }` are the same
+  door, one implementation. `200` returns the full `/me`.
+- Rules: 3-20 characters, `a-z0-9_` only, not all digits, and not a reserved word (`admin`,
+  `support`, `ramadan`, `quran`, `allah`, `sheikh`, … - the list lives in `domain/usernames.ts`).
+- A rule that is broken answers **400** `error.code: "username_invalid"` with an Arabic sentence in
+  `error.message`, the same sentence in `error.fields.username`, and `error.reason`
+  (`pattern` | `reserved`) for the app to branch on.
+- A name somebody already holds answers **409** `error.code: "conflict"`, `error.reason: "taken"`,
+  and the Arabic sentence «الاسم ده متاخد. جرّب اسم تاني.» The unique index is the real judge, so two
+  claims in the same instant produce one winner and one 409, never two owners.
+- Three changes a month: past that, **403** `username_change_limit`.
+- `GET /usernames/{name}/available` → `{ "username": "salim_9", "available": true, "reason": null }`.
+  Case-insensitive, no account and unauthenticated, and the answer carries **only** the name, the yes
+  or no, and the reason - never an id or a hint about who holds it, so it cannot be used to look
+  people up. `GET /usernames/check?username=` is the same answer under the older shape.
+
 ### The owner can leave
 
 `POST /groups/{id}/leave` (and `DELETE /groups/{id}/members/me`, the same thing under the member-list
