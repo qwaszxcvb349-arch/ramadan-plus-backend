@@ -38,6 +38,8 @@ export async function createUser(
   input: {
     accountType: "anonymous" | "google" | "email";
     displayName: string;
+    /** True when the server made the name up, so the app knows the person still has to send theirs. */
+    displayNameAuto?: boolean;
     email?: string | null;
     emailVerified?: boolean;
     passwordHash?: string | null;
@@ -51,9 +53,9 @@ export async function createUser(
   await env.DB.batch([
     env.DB.prepare(
       `INSERT INTO users (id, account_type, email, email_verified, password_hash, password_salt, google_sub,
-                          display_name, username, avatar_media_id, bio, country, timezone, friend_code,
-                          is_suspended, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?, 0, ?, ?)`,
+                          display_name, display_name_auto, username, avatar_media_id, bio, country, timezone,
+                          friend_code, is_suspended, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?, 0, ?, ?)`,
     ).bind(
       id,
       input.accountType,
@@ -63,6 +65,7 @@ export async function createUser(
       input.passwordSalt ?? null,
       input.googleSub ?? null,
       input.displayName,
+      input.displayNameAuto ? 1 : 0,
       input.timezone ?? "Africa/Cairo",
       newCode(6),
       now,
@@ -270,6 +273,9 @@ export async function serializeMe(c: Context, env: Env, user: UserRow) {
   return {
     id: user.id,
     display_name: user.display_name,
+    // A name the server invented is not a name the person chose. The app reads this to know it
+    // still has to send the name it collected, instead of leaving "ضيف xcQ" in every message.
+    display_name_is_default: (user as any).display_name_auto === 1,
     username: user.username,
     avatar_url: mediaUrl(c, user.avatar_media_id),
     bio: user.bio,

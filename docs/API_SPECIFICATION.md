@@ -919,6 +919,24 @@ Rate limited to 20 a minute per person.
   3. To change it, upload the new one and patch the id again, then `DELETE /media/{old_id}` to get
      the quota back. `PATCH /me { "avatar_media_id": null }` clears it without deleting the file.
 
+### The name an account starts with
+
+`POST /auth/anonymous` takes an optional `display_name` (1-60 characters, no control characters). The
+app collects the person's name during setup, so it sends it there and the account is named from the
+first second - no second request to remember, and no window where the name on file is the guest label.
+
+`/me` carries `display_name_is_default`: `true` while the name is the one the server generated
+(`ضيف xcQ`), `false` once the person chose it, by sign-in or by `PATCH /me { display_name }`. **This is
+the flag that fixes "the name turns into ضيف after the first message":** an app that finds it `true`
+should send the name it already has instead of leaving the guest label on every message it writes.
+
+### Group member count
+
+`member_count` counts every row in the group's membership, **the owner included**: a group that only
+its owner has created is `1`, not `0`. It is on `GET /groups`, `GET /groups/{id}`, the create and join
+responses, and now on `GET /groups/{id}/members` too, counted from the same rows as the list it
+returns, so a header and a list cannot disagree.
+
 ### Group khatma (رفيق الختمة)
 
 The plan is the server's, so two screens showing the same plan cannot disagree. 604 pages, split

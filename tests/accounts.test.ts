@@ -210,3 +210,36 @@ describe("deleting an account", () => {
     }
   });
 });
+
+describe("the name an account starts with", () => {
+  it("takes the name the app collected at sign-up, and says when the name is only the server's", async () => {
+    const named = await api("/auth/anonymous", {
+      method: "POST",
+      body: { device_id: "named-device-1", platform: "android", display_name: "أحمد" },
+    });
+    expect(named.status).toBe(201);
+    expect(named.body.user.display_name).toBe("أحمد");
+    expect(named.body.user.display_name_is_default).toBe(false);
+
+    const guest = await api("/auth/anonymous", {
+      method: "POST",
+      body: { device_id: "guest-device-1", platform: "android" },
+    });
+    expect(guest.body.user.display_name_is_default).toBe(true);
+    expect(guest.body.user.display_name).toMatch(/^ضيف /);
+
+    // Naming yourself afterwards clears the flag, so the app stops asking.
+    const token = guest.body.tokens.access_token;
+    const patched = await api("/me", { method: "PATCH", token, body: { display_name: "منى" } });
+    expect(patched.body.display_name).toBe("منى");
+    expect(patched.body.display_name_is_default).toBe(false);
+  });
+
+  it("refuses a name made of control characters", async () => {
+    const bad = await api("/auth/anonymous", {
+      method: "POST",
+      body: { device_id: "bad-name-device", display_name: "أحمد\n\u0000" },
+    });
+    expect(bad.status).toBe(400);
+  });
+});

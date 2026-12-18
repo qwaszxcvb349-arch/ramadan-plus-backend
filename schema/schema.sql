@@ -13,6 +13,8 @@ CREATE TABLE IF NOT EXISTS users (
   password_salt     TEXT,
   google_sub        TEXT,
   display_name      TEXT NOT NULL,
+  -- 1 while the name is the guest label the server generated; 0 once the person chose one.
+  display_name_auto INTEGER NOT NULL DEFAULT 0,
   username          TEXT,
   username_changed_at TEXT,
   username_change_count INTEGER NOT NULL DEFAULT 0,

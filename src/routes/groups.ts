@@ -711,6 +711,9 @@ groupRoutes.get("/groups/:id/members", requireAuth, async (c) => {
       level: levelFor(r.points ?? 0),
       level_name_ar: LEVEL_NAMES_AR[levelFor(r.points ?? 0) - 1] ?? LEVEL_NAMES_AR[0],
     })),
+    // The count rides along with the list, counted from the same rows the list is built from, so a
+    // screen cannot show a list of three people and a header that says zero.
+    member_count: rows.results.length,
     next_cursor: null,
   });
 });

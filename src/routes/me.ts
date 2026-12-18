@@ -34,11 +34,14 @@ me.patch("/me", requireAuth, async (c) => {
     if (!owned) throw errors.validation({ avatar_media_id: "Unknown media." });
   }
   await c.env.DB.prepare(
-    `UPDATE users SET display_name = COALESCE(?, display_name), bio = COALESCE(?, bio),
+    `UPDATE users SET display_name = COALESCE(?, display_name),
+            display_name_auto = CASE WHEN ? IS NULL THEN display_name_auto ELSE 0 END,
+            bio = COALESCE(?, bio),
             avatar_media_id = COALESCE(?, avatar_media_id), country = COALESCE(?, country),
             timezone = COALESCE(?, timezone), updated_at = ? WHERE id = ?`,
   )
     .bind(
+      body.display_name ?? null,
       body.display_name ?? null,
       body.bio ?? null,
       body.avatar_media_id === undefined ? null : body.avatar_media_id,
