@@ -230,7 +230,7 @@ export async function publicUser(
   extra: Record<string, unknown> = {},
 ) {
   const row = await env.DB.prepare(
-    `SELECT u.id, u.display_name, u.username, u.avatar_media_id, u.bio, u.created_at,
+    `SELECT u.id, u.display_name, u.display_name_auto, u.username, u.avatar_media_id, u.bio, u.created_at,
             COALESCE(pa.balance, 0) AS balance,
             (SELECT COUNT(*) FROM user_badges b WHERE b.user_id = u.id) AS badges_count
        FROM users u LEFT JOIN point_accounts pa ON pa.user_id = u.id
@@ -243,6 +243,7 @@ export async function publicUser(
   return {
     id: row.id,
     display_name: row.display_name,
+    display_name_is_default: row.display_name_auto === 1,
     username: row.username,
     avatar_url: mediaUrl(c, row.avatar_media_id),
     bio: row.bio,

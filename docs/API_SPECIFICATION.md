@@ -925,10 +925,32 @@ Rate limited to 20 a minute per person.
 app collects the person's name during setup, so it sends it there and the account is named from the
 first second - no second request to remember, and no window where the name on file is the guest label.
 
+`POST /groups` and `POST /groups/join` also take an optional `display_name`, and adopt it **only when
+the account is still carrying the generated guest label** - a name somebody chose is never
+overwritten. That is the second door the name can come through, so creating a family or joining one
+with a code cannot leave the owner or the member as `ضيف xcQ`.
+
+`display_name_is_default` is on `/me`, on every member in `GET /groups/{id}/members`, and on every
+message's `sender`, so a screen can draw its own Arabic fallback instead of a name nobody chose.
+
 `/me` carries `display_name_is_default`: `true` while the name is the one the server generated
 (`ضيف xcQ`), `false` once the person chose it, by sign-in or by `PATCH /me { display_name }`. **This is
 the flag that fixes "the name turns into ضيف after the first message":** an app that finds it `true`
 should send the name it already has instead of leaving the guest label on every message it writes.
+
+### The owner can leave
+
+`POST /groups/{id}/leave` (and `DELETE /groups/{id}/members/me`, the same thing under the member-list
+path) lets **anyone in the group** walk out, the owner included:
+
+- a member leaves; the group carries on.
+- the owner leaves while others remain: the group needs an owner first, so the call answers
+  `409` with `error.code: "owner_must_transfer"` and `error.candidates` (the member ids to choose
+  from). Repeating the call with `?transfer_to={user_id}` hands the group over and leaves.
+- the owner is the last one in it: leaving deletes the group, and the answer says
+  `{"left": true, "group_deleted": true}`.
+
+Leaving also drops the conversation membership, so the old member cannot read the history afterwards.
 
 ### Group member count
 

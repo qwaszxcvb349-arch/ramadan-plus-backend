@@ -238,6 +238,27 @@ async function groupConversationId(env: Env, groupId: string): Promise<string | 
 }
 
 /** Adding a member touches both the group roster and its conversation in one batch. */
+
+/**
+ * Take the name the app already knows, when the account is still carrying the guest label.
+ *
+ * A guest account is created as "ضيف xcQ" and the app has the person's real name on the device. If
+ * that name never reaches the server, the group list, the composer and every message show the guest
+ * label - which is what happened. This adopts the name at the moment the person joins or creates a
+ * group, and never overwrites a name somebody chose.
+ */
+async function adoptDisplayName(env: Env, userId: string, name?: string) {
+  const chosen = name?.trim();
+  if (!chosen || chosen.length === 0 || chosen.length > 60) return;
+  if (/[\u0000-\u001f\u007f]/.test(chosen)) return;
+  await env.DB.prepare(
+    `UPDATE users SET display_name = ?, display_name_auto = 0, updated_at = ?
+      WHERE id = ? AND display_name_auto = 1`,
+  )
+    .bind(chosen, nowIso(), userId)
+    .run();
+}
+
 async function addMember(env: Env, groupId: string, userId: string, role: "owner" | "admin" | "member") {
   const conversation = await env.DB.prepare(`SELECT id FROM conversations WHERE group_id = ?`)
     .bind(groupId)
@@ -275,6 +296,7 @@ async function removeMember(env: Env, groupId: string, userId: string) {
 
 groupRoutes.post("/groups", requireAuth, async (c) => {
   const { user } = auth(c);
+  const nameHint = c.req.query("display_name");
   await enforceRateLimit(c.env, "groups-create", user.id, 10, 86400);
   const body = await parseJson(
     c,
@@ -282,8 +304,11 @@ groupRoutes.post("/groups", requireAuth, async (c) => {
       name: z.string().min(2).max(60),
       description: z.string().max(300).optional(),
       avatar_media_id: z.string().max(40).optional(),
+      // The name the app has for its own person, adopted when the account is still a guest label.
+      display_name: z.string().trim().min(1).max(60).optional(),
     }),
   );
+  await adoptDisplayName(c.env, user.id, body.display_name ?? nameHint);
   const groupId = newId();
   const conversationId = newId();
   const now = nowIso();
@@ -438,7 +463,15 @@ groupRoutes.patch("/groups/:id", requireAuth, async (c) => {
 groupRoutes.post("/groups/join", requireAuth, async (c) => {
   const { user } = auth(c);
   await enforceRateLimit(c.env, "groups-join", user.id, 20, 3600);
-  const body = await parseJson(c, z.object({ join_code: z.string().min(4).max(12) }));
+  const body = await parseJson(
+    c,
+    z.object({
+      join_code: z.string().min(4).max(12),
+      // The name the app has for this person, so joining a family does not leave them as "ضيف".
+      display_name: z.string().trim().min(1).max(60).optional(),
+    }),
+  );
+  await adoptDisplayName(c.env, user.id, body.display_name);
   const group = await c.env.DB.prepare(`SELECT * FROM groups WHERE join_code = ?`)
     .bind(body.join_code.trim().toUpperCase())
     .first<any>();
@@ -677,7 +710,7 @@ groupRoutes.get("/groups/:id/members", requireAuth, async (c) => {
     .first();
   if (!mine) throw errors.notFound();
   const rows = await c.env.DB.prepare(
-    `SELECT gm.user_id, gm.role, gm.joined_at, u.display_name, u.avatar_media_id,
+    `SELECT gm.user_id, gm.role, gm.joined_at, u.display_name, u.display_name_auto, u.avatar_media_id,
             COALESCE(pa.balance, 0) AS points,
             r.can_send_messages, r.can_edit_info, r.can_add_members, r.can_invite_by_link
        FROM group_members gm
@@ -692,6 +725,9 @@ groupRoutes.get("/groups/:id/members", requireAuth, async (c) => {
     items: rows.results.map((r: any) => ({
       user_id: r.user_id,
       display_name: r.display_name,
+      // True while the name is the guest label the server generated. The app draws its own Arabic
+      // fallback for those instead of showing a name nobody chose.
+      display_name_is_default: r.display_name_auto === 1,
       avatar_url: mediaUrl(c, r.avatar_media_id),
       role: r.role,
       // Only admins carry rights; the owner has all of them implicitly and a member has none.
@@ -791,6 +827,12 @@ groupRoutes.patch("/groups/:id/members/:userId", requireAuth, async (c) => {
 groupRoutes.delete("/groups/:id/members/:userId", requireAuth, async (c) => {
   const groupId = c.req.param("id");
   const targetId = c.req.param("userId");
+  // `me` is the caller leaving, which every member may do; anything else is one person removing
+  // another, which needs the rights. Read before the role check, or leaving would look like a
+  // removal and be refused to a plain member.
+  if (targetId === "me") {
+    return leaveGroup(c, groupId, c.req.query("transfer_to") ?? (await readOptionalJson(c))?.transfer_to);
+  }
   const { user, role } = await requireRole(c, groupId, ["owner", "admin"]);
   if (targetId === user.id) throw errors.validation({ userId: "Use leave instead." });
   const target = await c.env.DB.prepare(`SELECT role FROM group_members WHERE group_id = ? AND user_id = ?`)
@@ -813,12 +855,87 @@ groupRoutes.delete("/groups/:id/members/:userId", requireAuth, async (c) => {
 });
 
 groupRoutes.post("/groups/:id/leave", requireAuth, async (c) => {
-  const groupId = c.req.param("id");
-  const { user, role } = await requireRole(c, groupId, ["owner", "admin", "member"]);
-  if (role === "owner") throw errors.forbidden("Transfer ownership or delete the group first.");
-  await removeMember(c.env, groupId, user.id);
-  return c.body(null, 204);
+  return leaveGroup(c, c.req.param("id"), c.req.query("transfer_to") ?? (await readOptionalJson(c))?.transfer_to);
 });
+
+/**
+ * Leaving a group, for anyone in it.
+ *
+ * A member walks out. The owner cannot: the group would be left owned by somebody who is not in it,
+ * so the owner either hands it to a member they name, or - when they are the only one left - leaves
+ * and the group goes with them. Both answers say what happened, because "left" and "deleted the
+ * group" are not the same thing to a screen.
+ */
+async function leaveGroup(c: Context<App>, groupId: string, transferTo?: string) {
+  const { user, role } = await requireRole(c, groupId, ["owner", "admin", "member"]);
+  const others = await c.env.DB.prepare(
+    `SELECT user_id FROM group_members WHERE group_id = ? AND user_id != ? ORDER BY joined_at ASC`,
+  )
+    .bind(groupId, user.id)
+    .all<{ user_id: string }>();
+
+  if (role === "owner") {
+    // The last person in a group is the group: leaving it deletes it, and nothing is left owned by
+    // somebody who is not in it.
+    if (others.results.length === 0) {
+      await c.env.DB.prepare(`DELETE FROM groups WHERE id = ?`).bind(groupId).run();
+      return c.json({ left: true, group_deleted: true });
+    }
+    // Otherwise the group needs an owner before this one walks out. The app picks who; a silent
+    // hand-over to whoever happened to join first would make somebody an owner without asking.
+    if (!transferTo) {
+      throw errors.conflict("Choose who becomes the owner, or delete the group.", {
+        code: "owner_must_transfer",
+        candidates: others.results.map((r) => r.user_id),
+      });
+    }
+    if (!others.results.some((r) => r.user_id === transferTo)) {
+      throw errors.validation({ transfer_to: "That person is not in this group." });
+    }
+    const now = nowIso();
+    await c.env.DB.batch([
+      c.env.DB.prepare(`UPDATE groups SET owner_id = ?, updated_at = ? WHERE id = ?`).bind(transferTo, now, groupId),
+      c.env.DB.prepare(`UPDATE group_members SET role = 'owner' WHERE group_id = ? AND user_id = ?`).bind(groupId, transferTo),
+    ]);
+    await removeMember(c.env, groupId, user.id);
+    const conversation = await c.env.DB.prepare(`SELECT id FROM conversations WHERE group_id = ?`)
+      .bind(groupId)
+      .first<{ id: string }>();
+    if (conversation) {
+      notify(c, c.env, await conversationMemberIds(c.env, conversation.id), "group.update", {
+        group_id: groupId,
+        kind: "ownership_transferred",
+        from_user_id: user.id,
+        to_user_id: transferTo,
+      });
+    }
+    return c.json({ left: true, group_deleted: false, owner_id: transferTo });
+  }
+
+  await removeMember(c.env, groupId, user.id);
+  const conversation = await c.env.DB.prepare(`SELECT id FROM conversations WHERE group_id = ?`)
+    .bind(groupId)
+    .first<{ id: string }>();
+  if (conversation) {
+    notify(c, c.env, await conversationMemberIds(c.env, conversation.id), "group.update", {
+      group_id: groupId,
+      kind: "member_left",
+      user_id: user.id,
+    });
+  }
+  return c.json({ left: true, group_deleted: false });
+}
+
+/** A body that may be absent. Reading it must not throw, because most calls send none. */
+async function readOptionalJson(c: Context<App>): Promise<any | null> {
+  try {
+    const text = await c.req.text();
+    if (!text.trim()) return null;
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
 
 groupRoutes.delete("/groups/:id", requireAuth, async (c) => {
   const groupId = c.req.param("id");

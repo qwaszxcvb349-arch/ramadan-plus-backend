@@ -244,6 +244,8 @@ async function serializeMessage(
     sender: {
       user_id: row.sender_deleted === 1 || row.sender_id === null ? null : row.sender_id,
       display_name: row.sender_deleted === 1 || row.sender_id === null ? null : (row.display_name ?? null),
+      // A guest label is not a name somebody chose; the app shows its own fallback for those.
+      display_name_is_default: row.sender_deleted !== 1 && row.display_name_auto === 1,
       avatar_url: row.sender_deleted === 1 || row.sender_id === null ? null : mediaUrl(c, row.avatar_media_id),
       deleted: row.sender_deleted === 1 || row.sender_id === null,
     },
@@ -310,7 +312,7 @@ async function serializeMessage(
 // stay in the thread. An inner join silently removed it and the friend saw their own replies to
 // nothing, which is the exact failure this table was rebuilt to prevent.
 const MESSAGE_SELECT = `
-  SELECT m.*, u.display_name, u.avatar_media_id,
+  SELECT m.*, u.display_name, u.display_name_auto, u.avatar_media_id,
          md.kind AS media_kind, md.mime_type AS media_mime, md.filename AS media_filename,
          md.byte_size AS media_byte_size,
          md.view_once_state, md.view_once_expires_at, md.view_once_opened_at, md.view_once_opened_by

@@ -19,7 +19,8 @@ export const errors = {
   tokenExpired: () => new ApiError("token_expired", 401, "Access token expired."),
   forbidden: (message = "Not allowed.") => new ApiError("forbidden", 403, message),
   notFound: (message = "Not found.") => new ApiError("not_found", 404, message),
-  conflict: (message = "Conflict.") => new ApiError("conflict", 409, message),
+  /** A conflict the client can act on: `details` rides along so the app can offer the choices. */
+  conflict: (message = "Conflict.", details?: Record<string, unknown>) => new ApiError("conflict", 409, message, details),
   rateLimited: (retryAfter: number) =>
     new ApiError("rate_limited", 429, "Too many requests.", { retry_after_seconds: retryAfter }),
   tooLarge: (message = "Payload too large.") => new ApiError("payload_too_large", 413, message),
