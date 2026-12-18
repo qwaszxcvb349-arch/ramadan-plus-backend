@@ -400,7 +400,9 @@ describe("join requests", () => {
     const direct = await api("/groups/join", { token: joiner.token, body: { join_code: code } });
     expect(direct.status).toBe(200);
     const left = await api(`/groups/${groupId}/leave`, { method: "POST", token: joiner.token, body: {} });
-    expect(left.status).toBe(204);
+    // Leaving answers with what happened, because "left" and "the group is gone" differ to a screen.
+    expect(left.status).toBe(200);
+    expect(left.body).toMatchObject({ left: true, group_deleted: false });
 
     const on = await api(`/groups/${groupId}`, { method: "PATCH", token: owner.token, body: { join_requests_enabled: true } });
     expect(on.body.join_requests_enabled).toBe(true);
