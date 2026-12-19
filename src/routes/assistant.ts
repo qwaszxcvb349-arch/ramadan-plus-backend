@@ -83,7 +83,10 @@ export async function enforceAssistantDailyCap(env: any): Promise<void> {
 }
 
 /** Long enough for a 700-token answer, short enough that a hang is not a hung screen. */
-const MODEL_TIMEOUT_MS = 12000;
+// One attempt may not outlive this, and the whole call may not outlive MODEL_BUDGET_MS. The screen
+// gives up at fifteen seconds; a reply that arrives after that is a reply nobody reads.
+const MODEL_TIMEOUT_MS = 6000;
+const MODEL_BUDGET_MS = 10000;
 
 const HISTORY_TURNS = 4;
 const HISTORY_CHARS = 900;
@@ -258,12 +261,12 @@ async function callModel(
     { role: "user", content: userContent },
   ];
 
-  const attempt = async (model: string): Promise<Response> => {
-    // A request that never returns is a 503 the user reads as "the assistant is broken". Twelve
-    // seconds is long enough for this model and short enough to fail while somebody is still looking
-    // at the screen.
+  const deadline = Date.now() + MODEL_BUDGET_MS;
+  const attempt = async (model: string, timeoutMs: number): Promise<Response> => {
+    // A request that never returns is a 503 the user reads as "the assistant is broken". The budget
+    // is the whole call, so the second try gets what is left of it rather than a fresh timeout.
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), MODEL_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       return await fetch(`${baseUrl}/chat/completions`, {
         method: "POST",
@@ -291,16 +294,31 @@ async function callModel(
   let lastFailure = "";
   for (const model of models) {
     for (let tries = 0; tries < 2; tries += 1) {
+      const remaining = deadline - Date.now();
+      if (remaining < 800) {
+        lastFailure = lastFailure || "budget_exhausted";
+        break;
+      }
       let res: Response;
       try {
-        res = await attempt(model);
+        res = await attempt(model, Math.min(MODEL_TIMEOUT_MS, remaining));
       } catch (error) {
         lastFailure = `timeout_or_network:${String((error as Error)?.name ?? error)}`;
         console.warn(JSON.stringify({ event: "assistant_provider_failed", model, failure: lastFailure }));
         continue;
       }
       if (res.ok) {
-        const body = (await res.json()) as any;
+        // Reading the body can fail on its own: an abort that lands after the headers arrives as a
+        // rejected `json()`, and an unhandled one of those is a 500 with no message at all - which is
+        // exactly what a person sees as "it hung". Caught here, it is one more retryable failure.
+        let body: any = null;
+        try {
+          body = await res.json();
+        } catch (error) {
+          lastFailure = `body_unreadable:${String((error as Error)?.name ?? error)}`;
+          console.warn(JSON.stringify({ event: "assistant_provider_failed", model, failure: lastFailure }));
+          continue;
+        }
         const content = body?.choices?.[0]?.message?.content;
         if (!content) {
           lastFailure = "empty_choices";
@@ -322,7 +340,9 @@ async function callModel(
       // in the message; either way the wait is capped so a request cannot hang the screen.
       const retryAfter = Number(res.headers.get("retry-after") ?? "0");
       const waitMs = Math.min(8000, retryAfter > 0 ? retryAfter * 1000 : 1500 * (tries + 1));
-      if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+      // Never wait past the budget: a retry that starts after the screen gave up is worse than a
+      // clear "try again" now.
+      if (waitMs > 0 && Date.now() + waitMs < deadline) await new Promise((resolve) => setTimeout(resolve, waitMs));
     }
   }
   throw new ApiError("assistant_unavailable", 503, MSG_PROVIDER_DOWN, { last_failure: lastFailure });

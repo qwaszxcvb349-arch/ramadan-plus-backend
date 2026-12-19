@@ -1100,6 +1100,32 @@ its owner has created is `1`, not `0`. It is on `GET /groups`, `GET /groups/{id}
 responses, and now on `GET /groups/{id}/members` too, counted from the same rows as the list it
 returns, so a header and a list cannot disagree.
 
+### The assistant, from outside the app
+
+The assistant lives at **`POST /v1/assistant/ask`** (and `POST /v1/assistant/ask/stream`), with the
+account's token. There is no `/api/assist` on this worker and there will not be: the API is under
+`/v1`, and a second path would be a second thing to keep in step. The model key never leaves the
+server; a client that calls a public AI endpoint directly is calling somebody else's service, with
+its own limits (the one the web used answered `402 Free limit reached: 1 reply every 45 seconds per
+network`, and `400 Invalid model` for the model it named).
+
+```json
+POST /v1/assistant/ask        Authorization: Bearer <token>
+{ "question": "ما حكم صيام المسافر؟", "locale": "ar" }
+
+200 { "status": "grounded", "answer": "…", "sources": [{ "id": "q:2:183", "reference_ar": "…" }],
+      "confidence": "high", "disclaimer_ar": "…", "request_id": "…", "cached": false }
+200 { "status": "declined", "answer": "مش قادر أجاوب على السؤال ده من مصدر موثوق. …",
+      "sources": [], "decline_reason": "insufficient", "retrieval_found": 33, … }
+503 { "error": { "code": "assistant_unavailable", "message": "…", "last_failure": "…" } }
+```
+
+A decline is a **200 with `status: "declined"`**: "we do not know" is not "something broke", and the
+app shows the Arabic sentence as it is. The whole call is bounded - one attempt may take 6 seconds,
+the call as a whole 10 - so a person gets an answer or a clear failure well inside the fifteen
+seconds a screen can wait, instead of watching "بفكر…" forever. A provider that returns a body the
+worker cannot read is treated as one more retryable failure, not as a crash with an empty response.
+
 ### The deed catalogue
 
 `GET /v1/deeds/catalog` → the 45 live deeds, in order, read-only:
