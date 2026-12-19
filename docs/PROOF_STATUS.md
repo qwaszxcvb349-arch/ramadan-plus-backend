@@ -61,6 +61,9 @@ A test suite passing is not a substitute for a live call, and this file never pr
 | AI assistant: answers, declines, cap | live | 12-question live run: 5 grounded, 7 declined, 0 errors |
 | AI assistant: a refusal never labelled grounded | live | live run: the Fajr-in-Cairo question now returns declined/limited, not grounded/high |
 | AI assistant: provider failure rate | live | the 503s were provider rate limits, named in the log with the provider's own message |
+| AI assistant: the Workers AI fallback answers when the primary is rate-limited | live | 12 questions 3 s apart, version 5cd4dce1: 11 grounded, 1 declined, **0 busy, 0 503**. Before the fix on the same 12: 4 grounded, 8 busy. Median 1.8 s on an unspent minute, 4.5 s once the Groq minute was spent and the fallback took over |
+| AI assistant: the fallback's model id | live | it had been dead since 2026-05-30 (`5028: @cf/meta/infire-llama-3.1-8b-instruct was deprecated`) and answered nothing for months; the id is now `@cf/meta/llama-3.3-70b-instruct-fp8-fast`, with `@cf/meta/llama-4-scout-17b-16e-instruct` behind it. `/v1/health` names the fallback that is actually bound |
+| AI assistant: 5 sources instead of 7 | live, rejected | 12-question run with `MAX_PROMPT_SOURCES = 5`: 8 grounded, 4 declined, and «ما حكم صيام المسافر؟» went back to declined. Reverted to 7, which measures 11 grounded / 1 declined |
 | AI assistant: surah facts (114 rows, verse counts, longest surah) | live | live run: «كم عدد آيات سورة البقرة؟» → grounded, cites `s:2`, "عدد آيات سورة البقرة 286 آية"; «ما أطول سورة في القرآن الكريم؟» → grounded, cites `s:2`, البقرة, 286 |
 | AI assistant: a stored decline is not replayed | live | the same two questions declined from the cache before the fix, with the declined rows still in `assistant_cache`, and answered after it |
 | AI assistant: fiqh corpus ingested | live | 2,089 passages of بداية المجتهد in D1, 2,089 rows in the index (counted live after the import) |
