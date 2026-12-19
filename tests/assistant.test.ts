@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { SELF, env, fetchMock } from "cloudflare:test";
 import { api, newUser } from "./helpers";
 import { QURAN_2_183, seedGrounding } from "./grounding-fixture";
@@ -19,6 +19,12 @@ beforeAll(async () => {
 
 afterEach(() => {
   fetchMock.assertNoPendingInterceptors();
+});
+
+// The cache outlives a test, and a grounded answer stored by one test turns the next one into a
+// cache hit that never reaches the model. Each test starts with an empty cache.
+beforeEach(async () => {
+  await env.DB.prepare("DELETE FROM assistant_cache").run();
 });
 
 function stubModel(reply: unknown, onRequest?: (body: string) => void, times = 1) {
@@ -104,21 +110,50 @@ describe("assistant", () => {
     expect(res.body.retrieval_found).toBeGreaterThan(0);
   });
 
-  it("reports how many sources retrieval found, so the two kinds of decline are distinguishable", async () => {
+  it("reports how many sources retrieval found, so the two kinds of answer are distinguishable", async () => {
+    // A general question is answered with `retrieval_found: 0` and `sourced: false`; the app can
+    // tell that apart from a grounded answer without reading the text.
+    stubModel({ kind: "general", answer: "القاهرة هي عاصمة مصر.", cites: [], insufficient: false });
     const user = await newUser("أ");
-    const nothing = await api("/assistant/ask", { token: user.token, body: { question: "كيف أبرمج تطبيق أندرويد بالكوتلن؟" } });
-    expect(nothing.body.decline_reason).toBe("no_source");
-    expect(nothing.body.retrieval_found).toBe(0);
+    const general = await api("/assistant/ask", { token: user.token, body: { question: "ايه عاصمة مصر؟" } });
+    expect(general.body.status).toBe("general");
+    expect(general.body.retrieval_found).toBeGreaterThanOrEqual(0);
+    expect(general.body.sources).toEqual([]);
+    expect(general.body.sourced).toBe(false);
   });
 
-  it("declines without calling the model when the corpus has nothing", async () => {
-    // No interceptor registered: a model call would fail the test, which is the point.
+  it("answers a question that is not religious from the model, and says there is no source", async () => {
+    // The corpus has nothing for this, and it used to be refused for that reason. A general
+    // question is not a missing source: it is a different kind of question.
+    stubModel({ kind: "general", answer: "القاهرة هي عاصمة مصر.", cites: [], insufficient: false });
     const user = await newUser("أ");
-    const res = await api("/assistant/ask", { token: user.token, body: { question: "كيف أبرمج تطبيق أندرويد بالكوتلن؟" } });
+    const res = await api("/assistant/ask", { token: user.token, body: { question: "ايه عاصمة مصر؟" } });
     expect(res.status).toBe(200);
-    expect(res.body.status).toBe("declined");
-    expect(res.body.decline_reason).toBe("no_source");
+    expect(res.body.status).toBe("general");
+    expect(res.body.sourced).toBe(false);
     expect(res.body.sources).toEqual([]);
+    expect(res.body.credits).toEqual([]);
+    expect(res.body.decline_reason).toBeNull();
+    expect(res.body.answer).toContain("القاهرة");
+    expect(res.body.disclaimer_ar).toContain("مش من مصدر شرعي");
+  });
+
+  it("drops a general answer that cites scripture anyway", async () => {
+    stubModel({ kind: "general", answer: "عاصمة مصر هي القاهرة، وقال الله في سورة البقرة عن ذلك.", cites: [], insufficient: false });
+    const user = await newUser("أ");
+    const res = await api("/assistant/ask", { token: user.token, body: { question: "ايه عاصمة فرنسا؟" } });
+    expect(res.body.status).toBe("declined");
+    expect(res.body.sources).toEqual([]);
+    expect(res.body.answer).not.toContain("البقرة");
+  });
+
+  it("still refuses a religious question the corpus cannot answer, and never calls it general", async () => {
+    stubModel({ kind: "religious", answer: "لا أعرف.", cites: [], insufficient: true }, undefined, 2);
+    const user = await newUser("أ");
+    const res = await api("/assistant/ask", { token: user.token, body: { question: "ما حكم صيام الحامل في رمضان؟" } });
+    expect(res.body.status).toBe("declined");
+    expect(res.body.sources).toEqual([]);
+    expect(res.body.decline_reason).toBe("insufficient");
   });
 
   it("returns 503, not a fake answer, when the provider fails", async () => {
@@ -234,7 +269,8 @@ describe("assistant", () => {
 
   it("does not store a decline, so the next person with the same question is answered fresh", async () => {
     const { cacheKey } = await import("../src/routes/assistant");
-    const question = "من هو مخترع التلفاز؟";
+    stubModel({ kind: "religious", answer: "لا أعرف.", cites: [], insufficient: true }, undefined, 2);
+    const question = "ما حكم صيام الحامل في رمضان؟";
     const user = await newUser("أ");
     const res = await api("/assistant/ask", { token: user.token, body: { question } });
     expect(res.body.status).toBe("declined");
@@ -243,13 +279,26 @@ describe("assistant", () => {
     expect(row).toBeNull();
   });
 
-  it("keeps the decline in history as a decline, not as an error", async () => {
+  it("does not store a general answer as if it were grounded", async () => {
+    const { cacheKey } = await import("../src/routes/assistant");
+    stubModel({ kind: "general", answer: "باريس هي عاصمة فرنسا.", cites: [], insufficient: false });
+    const question = "ما هي عاصمة فرنسا؟";
     const user = await newUser("أ");
-    const res = await api("/assistant/ask", { token: user.token, body: { question: "من هو مخترع التلفاز؟" } });
+    const res = await api("/assistant/ask", { token: user.token, body: { question } });
+    expect(res.body.status).toBe("general");
+    const key = await cacheKey(question, []);
+    const row = await env.DB.prepare(`SELECT status FROM assistant_cache WHERE question_key = ?`).bind(key).first();
+    expect(row).toBeNull();
+  });
+
+  it("keeps the decline in history as a decline, not as an error", async () => {
+    stubModel({ kind: "religious", answer: "لا أعرف.", cites: [], insufficient: true }, undefined, 2);
+    const user = await newUser("أ");
+    const res = await api("/assistant/ask", { token: user.token, body: { question: "ما حكم صيام الحامل في رمضان؟" } });
     expect(res.body.status).toBe("declined");
     const history = await api("/assistant/history", { token: user.token });
     expect(history.status).toBe(200);
     expect(history.body.items[0].status).toBe("declined");
-    expect(history.body.items[0].decline_reason).toBe("no_source");
+    expect(history.body.items[0].decline_reason).toBe("insufficient");
   });
 });

@@ -1114,12 +1114,39 @@ network`, and `400 Invalid model` for the model it named).
 POST /v1/assistant/ask        Authorization: Bearer <token>
 { "question": "ما حكم صيام المسافر؟", "locale": "ar" }
 
-200 { "status": "grounded", "answer": "…", "sources": [{ "id": "q:2:183", "reference_ar": "…" }],
+200 { "status": "grounded", "answer": "…", "sourced": true,
+      "sources": [{ "id": "q:2:183", "reference_ar": "…" }],
       "confidence": "high", "disclaimer_ar": "…", "request_id": "…", "cached": false }
+200 { "status": "general", "answer": "القاهرة هي عاصمة مصر.", "sourced": false,
+      "sources": [], "credits": [], "decline_reason": null, "retrieval_found": 0,
+      "disclaimer_ar": "السؤال ده مش سؤال شرعي، فالإجابة دي من معرفة عامة ومش من مصدر شرعي." }
 200 { "status": "declined", "answer": "مش قادر أجاوب على السؤال ده من مصدر موثوق. …",
-      "sources": [], "decline_reason": "insufficient", "retrieval_found": 33, … }
+      "sourced": false, "sources": [], "decline_reason": "insufficient", "retrieval_found": 33, … }
 503 { "error": { "code": "assistant_unavailable", "message": "…", "last_failure": "…" } }
 ```
+
+**Three outcomes, and the app can tell them apart without reading the text.**
+
+| `status` | `sourced` | `sources` | what it means |
+| --- | --- | --- | --- |
+| `grounded` | `true` | non-empty | a religious question answered from the corpus; every source is a verse, a hadith, a surah fact or a fiqh passage the server holds |
+| `general` | `false` | `[]` | the question was not a religious one; the answer comes from the model's own knowledge and the server says so in `disclaimer_ar` |
+| `declined` | `false` | `[]` | the server would not answer |
+
+**A general answer never carries a source, and a religious answer never comes without one.** The
+server classifies the question itself (`kind` in the model's own reply) and also checks the wording:
+a question that names worship, a ruling, the Qur'an or the Prophet is answered from the corpus or
+declined, and the model cannot route it to general knowledge. If a general answer so much as names a
+surah, a hadith collection or a source id, the server refuses to send it as general and returns a
+decline instead.
+
+`decline_reason` says why a decline happened, and the three are different problems:
+`no_source` (the corpus has nothing at all on a question that is plainly religious), `insufficient`
+(the corpus has material on the subject but nothing that answers it), `unverified` (the model's
+answer could not be tied to the source it cited). A general question is never declined for lack of a
+religious source - it is not a religious question.
+
+Only a `grounded` answer is cached. A general answer and a decline are recomputed each time.
 
 When the provider's minute is spent the answer is **429 `assistant_busy`** with
 `retry_after_seconds: 20` and an Arabic sentence to show as a countdown - the assistant is not
@@ -1825,11 +1852,19 @@ a server (messages, gifts, friend requests, group activity, group reminders).
 ## 10. AI assistant
 
 - `POST /assistant/ask` `{ "question": "ما حكم من نسي الصيام؟", "locale": "ar", "context": { "screen": "quran" } }`
-  → `200 { "status": "grounded"|"declined", "answer": "...", "sources": [...], "credits": [...],
-  "confidence": "high"|"limited", "decline_reason": null|"no_source"|"insufficient"|"unverified",
+  → `200 { "status": "grounded"|"general"|"declined", "answer": "...", "sourced": true|false,
+  "sources": [...], "credits": [...], "confidence": "high"|"limited",
+  "decline_reason": null|"no_source"|"insufficient"|"unverified",
   "retrieval_found": 0..24,
   "disclaimer_ar": "...", "request_id": "...", "cached": true|false, "context_turns": 0..6 }`.
 - `status` is the field the app branches on, and it is not the same thing as an error:
+  - `"general"`: the question was not a religious one («ايه عاصمة مصر؟»), so it is answered from the
+    model's own knowledge. `sources` and `credits` are empty, `sourced` is `false`, and
+    `disclaimer_ar` is the fixed sentence
+    `السؤال ده مش سؤال شرعي، فالإجابة دي من معرفة عامة ومش من مصدر شرعي.`
+    **Render that sentence with the answer**; an unsourced answer shown without it looks exactly
+    like a grounded one. Do not show a source row, and do not call it a refusal.
+  - `"grounded"` / `"declined"`: as below. `sourced` is `true` only for `grounded`.
   - `"grounded"`: `sources` is non-empty and every source is a verse or a hadith the server
     copied out of its stored corpus. The model chose *which* one; it never wrote the text.
   - `"declined"`: we had no source we could stand behind, so `answer` is one of two fixed Arabic

@@ -164,7 +164,17 @@ export async function restore(file, { mode = "merge" } = {}) {
   });
 }
 
-/** Ask the assistant. The model key lives on the server; nothing here holds one. */
+/**
+ * Ask the assistant. The model key lives on the server; nothing here holds one.
+ *
+ * Three statuses come back and they are not the same thing:
+ *   "grounded" - a religious question answered from the server's corpus. `sources` is non-empty and
+ *                `sourced` is true. Show the sources.
+ *   "general"  - not a religious question, so it was answered from the model's own knowledge.
+ *                `sources` is empty and `disclaimer_ar` says so; show that sentence with the answer.
+ *   "declined" - the server would not answer. Show `answer` as an answer, not as an error.
+ * Never show a source row for "general", and never show "general" as a refusal.
+ */
 export async function askAssistant(question, { locale = "ar" } = {}) {
   return request("/assistant/ask", { method: "POST", body: { question, locale } });
 }

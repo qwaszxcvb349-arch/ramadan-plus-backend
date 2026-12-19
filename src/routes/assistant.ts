@@ -26,8 +26,14 @@ const SYSTEM_PROMPT = `أنت مساعد تطبيق «رمضان بلس». قو�
 7. لا تطلب من المستخدم أي بيانات شخصية، ولا تعطه وعودًا دينية مؤكدة عن قبول العمل.
 8. لا تكتب عبارات ثقة زائفة. عند الشك قل: «الله أعلم، وهذه المسألة تحتاج سؤال عالم».
 9. النص الفقهي ليس وحيًا ولا هو قولك: هو نقل عن كتاب. لا تحذف اسم صاحبه من الجملة التي تنقلها، ولا تحوّل «قال مالك» إلى «يُشرع».
-10. أخرج JSON فقط، بلا أي نص قبله أو بعده، بهذا الشكل بالضبط:
-{"answer": "الإجابة بالعربية", "cites": ["q:2:183"], "insufficient": false}`;
+10. صنّف السؤال قبل أي شيء، وضع التصنيف في kind:
+   - "religious": كل ما يتصل بالشرع — عقيدة، فقه، عبادة، قرآن، حديث، رمضان، حلال وحرام، أخلاق، فتوى.
+   - "general": كل ما لا يتصل بالشرع — جغرافيا، تاريخ، علوم، رياضيات، لغة، معلومات عامة، أو أي سؤال دنيوي.
+11. إن كان kind="religious" فالتزم القواعد من ٢ إلى ٩، ولا تجب إلا من المصادر، وcites لا تكون فارغة.
+12. إن كان kind="general" فأجب من معرفتك العامة بصدق وإيجاز، واجعل cites=[]، ولا تذكر أي مصدر شرعي ولا تدّعِ مصدرًا ولا تقل «ذكر المصدر»، واجعل insufficient=false. إن كنت لا تعرف الإجابة فقل ذلك صريحًا في answer، واجعل kind="general" وinsufficient=false.
+13. لا تخلط بين الحالتين: جواب general لا يُنسب إلى مصدر، وجواب religious لا يخرج بلا cites.
+14. أخرج JSON فقط، بلا أي نص قبله أو بعده، بهذا الشكل بالضبط:
+{"kind": "religious", "answer": "الإجابة بالعربية", "cites": ["q:2:183"], "insufficient": false}`;
 
 // The app shows these strings as-is, so each state says something true about itself.
 const MSG_NOT_CONFIGURED =
@@ -46,14 +52,28 @@ const MSG_BUSY = "المساعد مشغول شوية دلوقتي.\nاستنى �
 const DECLINE_NO_SOURCE = "مالقيتش عندي مصدر للسؤال ده. جرّب تسأل عن موضوع تاني، أو اسأل عالم.";
 const DECLINE_REPHRASE = "مش قادر أجاوب على السؤال ده من مصدر موثوق. جرّب تسأل صيغة تانية، أو اسأل عالم.";
 const DISCLAIMER = "هذه إجابة إرشادية وليست فتوى. المسائل الشخصية تحتاج سؤال عالم متخصص.";
+/**
+ * Shown with a general answer. It says the two things a person needs to judge it: this is not a
+ * religious ruling, and there is no religious source behind it. An answer without this note would
+ * look exactly like a grounded one.
+ */
+const GENERAL_NOTE = "السؤال ده مش سؤال شرعي، فالإجابة دي من معرفة عامة ومش من مصدر شرعي.";
 
 export interface AnswerPayload {
-  status: "grounded" | "declined";
+  /**
+   * "grounded" - answered from a source we can point at.
+   * "general"  - the question was not a religious one, answered from the model's own knowledge and
+   *              explicitly marked as having no religious source.
+   * "declined" - we would not answer.
+   */
+  status: "grounded" | "general" | "declined";
   answer: string;
   sources: GroundingSource[];
   credits: Credit[];
   confidence: "high" | "limited";
-  decline_reason: "no_source" | "insufficient" | "unverified" | null;
+  /** True only when every claim in `answer` is tied to a source the app can open. */
+  sourced: boolean;
+  decline_reason: "no_source" | "insufficient" | "unverified" | "not_religious" | null;
   /**
    * How many sources retrieval offered. A decline with `retrieval_found: 0` means the corpus has
    * nothing on the subject; a decline with a positive number means it does, and the answer still
@@ -156,7 +176,10 @@ function creditsOf(sources: GroundingSource[]): Credit[] {
   return [...seen.values()];
 }
 
-function decline(reason: "no_source" | "insufficient" | "unverified", retrievalFound = 0): AnswerPayload {
+function decline(
+  reason: "no_source" | "insufficient" | "unverified" | "not_religious",
+  retrievalFound = 0,
+): AnswerPayload {
   return {
     status: "declined",
     answer: reason === "no_source" ? DECLINE_NO_SOURCE : DECLINE_REPHRASE,
@@ -165,6 +188,7 @@ function decline(reason: "no_source" | "insufficient" | "unverified", retrievalF
     sources: [],
     credits: [],
     confidence: "limited",
+    sourced: false,
     decline_reason: reason,
     retrieval_found: retrievalFound,
     disclaimer_ar: DISCLAIMER,
@@ -195,6 +219,7 @@ async function readCache(env: any, key: string): Promise<AnswerPayload | null> {
     sources,
     credits: creditsOf(sources),
     confidence: row.confidence === "limited" ? "limited" : "high",
+    sourced: true,
     decline_reason: (row.decline_reason as AnswerPayload["decline_reason"]) ?? null,
     retrieval_found: sources.length,
     disclaimer_ar: DISCLAIMER,
@@ -255,6 +280,7 @@ async function callModel(
   history: Turn[],
   candidates: GroundingSource[],
   repair = false,
+  mode: "religious" | "general" = "religious",
 ): Promise<unknown> {
   const baseUrl = env.GROQ_BASE_URL ?? "https://api.groq.com/openai/v1";
   if (!env.GROQ_API_KEY) throw new ApiError("assistant_unavailable", 503, MSG_NOT_CONFIGURED);
@@ -263,7 +289,12 @@ async function callModel(
       "محاولة تانية: في المصادر دي مصدر يخص السؤال. اختر أقرب مصدرين واذكر ما فيهما، واستشهد بمعرّفهما في cites. " +
       "لا تجعل insufficient=true إلا إذا كانت المصادر لا تخص السؤال إطلاقًا."
     : `السؤال: ${question}\n\nالمصادر المتاحة:\n${candidateBlock(candidates)}`;
-  const userContent = asked;
+  // A general question is asked with no sources at all: handing the model a list of verses and then
+  // telling it not to use them is an invitation to cite one.
+  const userContent =
+    mode === "general" && !candidates.length
+      ? `السؤال: ${question}\n\n(لا توجد مصادر شرعية لهذا السؤال، لأنه سؤال عام. أجب من معرفتك العامة واجعل cites فارغة.)`
+      : asked;
   const messages = [
     { role: "system", content: SYSTEM_PROMPT },
     ...history.flatMap((t) => [
@@ -441,6 +472,68 @@ export function parseModelJson(raw: string): unknown {
 }
 
 /**
+ * Terms that make a question religious whatever the model thinks. The model decides in every other
+ * case; this list only ever moves a question *towards* the sourced path, never away from it, so a
+ * misjudgement here can cost a decline but can never produce a religious answer with no source.
+ */
+const RELIGIOUS_MARKERS = [
+  // Words that are religious on their own. The bar is deliberate: a word that also carries an
+  // everyday meaning ("سنة" = year, "عالم" = world, "الجمهور" = the audience) stays out, because a
+  // false positive here turns a general question into a refusal.
+  "الله", "ربنا", "الشرع", "شرعي", "حكم شرعي", "أحكام", "فتوى", "مذهب", "مذاهب",
+  "حلال", "حرام", "مكروه", "مندوب", "بدعة", "ذنب", "توبة", "استغفار",
+  "صلاة", "صلاه", "الصلاة", "صلوات", "فجر", "ظهر", "عصر", "مغرب", "عشاء", "تراويح", "قيام الليل",
+  "صيام", "صوم", "الصيام", "الصوم", "إفطار", "افطار", "سحور", "السحور", "كفارة", "فدية",
+  "رمضان", "ليلة القدر", "عيد الفطر", "عيد الأضحى", "زكاة", "الزكاة", "صدقة",
+  "حج", "عمرة", "الطواف", "الوضوء", "وضوء", "تيمم", "جنابة", "حيض", "نفاس",
+  "قرآن", "القرآن", "قران", "سورة", "سوره", "الآية", "آيات", "آية كريمة", "تفسير",
+  "حديث", "الحديث", "النبي", "الرسول", "ﷺ", "صحابة", "إجماع", "اجماع", "قياس شرعي",
+  "عقيدة", "توحيد", "إيمان", "دعاء", "أذكار", "اذكار", "تسبيح", "استخارة", "شفاعة", "برزخ",
+  "مفتي", "دار الإفتاء", "الأزهر", "ازهر", "جمهور الفقهاء", "السنة النبوية",
+];
+
+
+/**
+ * Which way a question goes, decided before the model is called. Three outcomes and no fourth:
+ * a religious question with nothing to cite is refused, a question with no candidate material is
+ * asked as a general question, and everything else goes down the sourced path where the model's own
+ * `kind` gets the final say.
+ */
+export function decidePath(
+  candidateCount: number,
+  forcedReligious: boolean,
+): "decline_no_source" | "ask_general" | "ask_religious" {
+  if (candidateCount === 0) return forcedReligious ? "decline_no_source" : "ask_general";
+  return "ask_religious";
+}
+
+/** True when the wording leaves no doubt the question is religious. */
+export function looksReligious(question: string): boolean {
+  const normalized = normalizeArabic(question);
+  return RELIGIOUS_MARKERS.some((marker) => normalized.includes(normalizeArabic(marker)));
+}
+
+
+/**
+ * A general answer that names scripture or a hadith collection is claiming a source it does not
+ * have. The prompt forbids it; this is the check that makes the promise true when the model does it
+ * anyway, because the app renders anything source-shaped as if the server had verified it.
+ */
+export function claimsReligiousSource(answer: string): boolean {
+  return /رواه\s|صحيح البخاري|صحيح مسلم|سنن أبي داود|قال النبي|قال الرسول|قال الله|يقول الله|ذكر المصدر|سورة\s+[\u0600-\u06FF]|\b(q|f|h|s):\d/.test(
+    answer,
+  );
+}
+
+/** The model's own classification, or null when it did not give one. */
+export function kindOf(raw: unknown): "religious" | "general" | null {
+  const kind = (raw as { kind?: unknown } | null)?.kind;
+  if (typeof kind !== "string") return null;
+  const value = kind.trim().toLowerCase();
+  return value === "general" || value === "religious" ? value : null;
+}
+
+/**
  * Retrieval, then the model, then the guard. The order matters: when the corpus has nothing to
  * offer, the model is never called, so a question we cannot answer costs nothing and cannot
  * come back as prose from memory.
@@ -461,7 +554,11 @@ export async function answerQuestion(env: any, question: string, history: Turn[]
     console.log(
       JSON.stringify({ event: "assistant_retrieval", question: question.slice(0, 200), shown, status, decline_reason: reason }),
     );
-  if (!candidates.length) {
+  // A question whose wording is plainly religious is answered from the corpus or not at all. This is
+  // the only place the classification is forced, and it only ever forces the sourced path.
+  const forcedReligious = looksReligious(question);
+  const path = decidePath(candidates.length, forcedReligious);
+  if (path === "decline_no_source") {
     log("declined", "no_source");
     return decline("no_source", 0);
   }
@@ -469,7 +566,48 @@ export async function answerQuestion(env: any, question: string, history: Turn[]
   const startedAt = Date.now();
   const shortlist = candidates.slice(0, MAX_PROMPT_SOURCES);
   const ids = shortlist.map((c) => c.id);
-  let raw = await callModel(env, question, history, shortlist);
+  // With nothing retrieved, the only question worth asking the model is the general one: a religious
+  // question with no candidate cannot be answered from the corpus, and asking anyway only invites
+  // prose with a verse number invented at the end of it.
+  const mode: "religious" | "general" = path === "ask_general" ? "general" : "religious";
+  let raw = await callModel(env, question, history, shortlist, false, mode);
+
+  // The model read the question as a general one. Unless the wording says otherwise, that is what
+  // it is: an answer from general knowledge, with no source, no claim of one, and the note that
+  // says so. A general answer never carries sources - if the model cited something anyway, the
+  // citation is dropped rather than shown, because the app would render it as a religious source.
+  if (kindOf(raw) === "general" && !forcedReligious) {
+    const answer = String((raw as { answer?: unknown }).answer ?? "").trim();
+    if (answer && claimsReligiousSource(answer)) {
+      // The model said "general" and then cited scripture anyway. That answer cannot go out as
+      // general, and it was not built from the corpus either, so it is not shown at all.
+      console.warn(JSON.stringify({ event: "assistant_general_cited_source", question: question.slice(0, 120) }));
+      log("declined", "unverified");
+      return decline("unverified", candidates.length);
+    }
+    if (answer) {
+      const limited = /لا أعرف|لا أستطيع|لست متأكد|لا تتوفر|الله أعلم/.test(answer);
+      log("general", null);
+      return {
+        status: "general",
+        answer,
+        sources: [],
+        credits: [],
+        confidence: limited ? "limited" : "high",
+        sourced: false,
+        decline_reason: null,
+        retrieval_found: candidates.length,
+        disclaimer_ar: GENERAL_NOTE,
+      };
+    }
+  }
+
+  // Nothing was retrieved and the model did not read the question as general either: there is
+  // nothing to answer a religious question from.
+  if (!candidates.length) {
+    log("declined", "insufficient");
+    return decline("insufficient", 0);
+  }
   let outcome = await verifyGroundedAnswer(env, raw, { candidates: ids });
   // Retrieval found something and the model refused it. Asking once more, told plainly that these
   // sources are on the subject, turns most of those into a grounded answer; a question the corpus
@@ -501,6 +639,7 @@ export async function answerQuestion(env: any, question: string, history: Turn[]
     sources: outcome.sources,
     credits: creditsOf(outcome.sources),
     confidence: limited ? "limited" : "high",
+    sourced: true,
     decline_reason: null,
     retrieval_found: candidates.length,
     disclaimer_ar: DISCLAIMER,
@@ -587,6 +726,7 @@ assistant.post("/assistant/ask/stream", requireAuth, async (c) => {
             sources: result.sources,
             credits: result.credits,
             confidence: result.confidence,
+            sourced: result.sourced,
             decline_reason: result.decline_reason,
             disclaimer_ar: result.disclaimer_ar,
             request_id: requestId,
