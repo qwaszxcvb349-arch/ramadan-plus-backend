@@ -376,16 +376,17 @@ async function callModel(
           max_tokens: 400,
           temperature: 0.2,
         } as never);
-        const content = (fallback as any)?.response ?? (fallback as any)?.choices?.[0]?.message?.content;
-        if (content) {
-          const parsed = parseModelJson(String(content));
-          if (parsed) {
-            console.log(JSON.stringify({ event: "assistant_ai_fallback", model, reason: lastFailure.slice(0, 120) }));
-            return parsed;
-          }
-          lastFailure = `ai_not_json:${model}`;
-          continue;
+        // The binding answers in two shapes depending on the model: a ready-made object in
+        // `response`, or chat-completions text in `choices[0].message.content`. Reading only the
+        // string shape is what turned a good answer into "[object Object]" and then into "busy".
+        const reply = (fallback as any)?.response ?? (fallback as any)?.choices?.[0]?.message?.content;
+        const parsed = aiReplyToAnswer(reply);
+        if (parsed) {
+          console.log(JSON.stringify({ event: "assistant_ai_fallback", model, reason: lastFailure.slice(0, 120) }));
+          return parsed;
         }
+        lastFailure = `ai_no_json:${model}`;
+        continue;
       } catch (error) {
         // A retired model id answers 5028 and nothing else. The list below is ordered so a model
         // that disappears costs one failed call, not the fallback.
@@ -411,8 +412,19 @@ async function callModel(
  */
 export function workersAiModels(env: Env): string[] {
   const configured = (env.ASSISTANT_AI_MODEL ?? "").trim();
-  const defaults = ["@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/ibm-granite/granite-4.0-h-micro"];
+  const defaults = ["@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/meta/llama-4-scout-17b-16e-instruct"];
   return [...new Set([configured, ...defaults].filter((m) => m.length > 0))];
+}
+
+
+/**
+ * Workers AI answers in two shapes: an object already parsed into `response`, or chat-completions
+ * text in `choices[0].message.content`. Both have to be read, or a correct answer arrives as the
+ * string "[object Object]" and the fallback reports itself broken while it is working.
+ */
+export function aiReplyToAnswer(reply: unknown): unknown | null {
+  const parsed = typeof reply === "object" && reply !== null ? reply : reply ? parseModelJson(String(reply)) : null;
+  return parsed && (parsed as any).answer ? parsed : null;
 }
 
 /** Models wrap JSON in prose or fences often enough that this has to be forgiving about that. */

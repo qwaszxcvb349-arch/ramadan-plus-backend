@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { workersAiModels } from "../src/routes/assistant";
+import { aiReplyToAnswer, workersAiModels } from "../src/routes/assistant";
 import type { Env } from "../src/env";
 
 const envWith = (model?: string) => ({ ASSISTANT_AI_MODEL: model }) as unknown as Env;
@@ -26,5 +26,33 @@ describe("workersAiModels", () => {
 
   it("treats an empty or blank setting as unset", () => {
     expect(workersAiModels(envWith("   "))).toEqual(workersAiModels(envWith(undefined)));
+  });
+});
+
+describe("aiReplyToAnswer", () => {
+  it("accepts the object shape the binding returns", () => {
+    expect(aiReplyToAnswer({ answer: "نعم", cites: ["f:1"], insufficient: false })).toEqual({
+      answer: "نعم",
+      cites: ["f:1"],
+      insufficient: false,
+    });
+  });
+
+  it("accepts chat-completions text with a fenced code block", () => {
+    const reply = '```json\n{"answer":"نعم","cites":["f:1"],"insufficient":false}\n```';
+    expect((aiReplyToAnswer(reply) as any).answer).toBe("نعم");
+  });
+
+  it("rejects prose that is not JSON, so the next model gets a turn", () => {
+    expect(aiReplyToAnswer("حكم صيام المريض: يفطر ويقضي.")).toBeNull();
+  });
+
+  it("rejects JSON without an answer", () => {
+    expect(aiReplyToAnswer('{"cites":["f:1"]}')).toBeNull();
+  });
+
+  it("rejects an empty reply", () => {
+    expect(aiReplyToAnswer("")).toBeNull();
+    expect(aiReplyToAnswer(null)).toBeNull();
   });
 });
