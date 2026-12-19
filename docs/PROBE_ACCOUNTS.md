@@ -29,3 +29,19 @@ Every other probe account from that work was deleted the same way (57 rows on 20
 count 0). New probe accounts should be created with the `x-test-account-key` header described in
 `docs/TEST_ACCOUNTS.md` where the worker holds `TEST_ACCOUNT_SECRET`, so they are listable and
 deletable without a D1 statement.
+
+## 2026-12-19 — the QA audit's anonymous account
+
+An external audit pass took the username `qa_audit_2210` on an anonymous account while it was
+checking uniqueness, then lost the token. The name was released from production on 2026-12-19
+08:51 UTC (`UPDATE users SET username = NULL`), and `GET /usernames/qa_audit_2210/available`
+answers `available: true` again.
+
+The account itself, `01MA6PZMBNSYJFBBSV5562NWJK` (`ضيف 7pQ`, created 08:34 UTC), was **kept**: it
+holds one point event and a balance of 15, so it is not an empty shell, and deleting an account
+with a balance is a decision for the owner, not a cleanup step. Nothing about it is public: no
+messages, no groups, no friends, and now no username.
+
+Same window, 18 other anonymous accounts (07:02-08:48 UTC) exist with nothing on them at all -
+0 events, 0 points, 0 messages - from the walkthrough and hostile-tester passes. They were left
+alone for the same reason: they are other agents' sessions, not this cleanup's.
