@@ -33,6 +33,7 @@ const MSG_NOT_CONFIGURED =
   "المساعد الذكي مش متاح دلوقتي\nلسه بيتفعّل، ومش مشكلة في تليفونك. جرّب تاني بعدين.";
 const MSG_DAILY_CAP = "المساعد الذكي مش متاح دلوقتي\nوصلنا للحد اليومي. جرّب تاني بكرة.";
 const MSG_PROVIDER_DOWN = "المساعد الذكي مش متاح دلوقتي\nفي مشكلة مؤقتة عندنا. جرّب تاني بعدين.";
+const MSG_BUSY = "المساعد مشغول شوية دلوقتي.\nاستنى عشرين ثانية وجرّب تاني.";
 
 /**
  * A decline is not an error: it is the correct answer when we have no source. It comes back as
@@ -233,8 +234,8 @@ const PROMPT_SOURCES = 10;
 // What the model actually reads. Thirty-three passages of five hundred characters is a prompt the
 // provider charges for and the model loses the question inside; the eight closest, each still long
 // enough to quote from, answer better and cost a quarter of the tokens.
-const PROMPT_SOURCE_CHARS = 350;
-const MAX_PROMPT_SOURCES = 8;
+const PROMPT_SOURCE_CHARS = 260;
+const MAX_PROMPT_SOURCES = 5;
 
 function candidateBlock(sources: GroundingSource[]): string {
   return sources
@@ -300,8 +301,11 @@ async function callModel(
   // account turns every failure into a second guaranteed failure, which is what happened when
   // llama-3.3-70b-versatile answered model_not_found for this key.
   const models = [env.ASSISTANT_MODEL ?? "qwen/qwen3.8-27b"];
-  for (const fallback of [env.ASSISTANT_MODEL_FALLBACK, "llama-3.1-8b-instant"]) {
-    if (fallback && !models.includes(fallback)) models.push(fallback);
+  // Only a model named in the environment. A guessed fallback is a call that comes back
+  // model_not_found, which is a failure wearing the costume of a retry - this key answered exactly
+  // that for llama-3.1-8b-instant.
+  if (env.ASSISTANT_MODEL_FALLBACK && !models.includes(env.ASSISTANT_MODEL_FALLBACK)) {
+    models.push(env.ASSISTANT_MODEL_FALLBACK);
   }
   let lastFailure = "";
   for (const model of models) {
@@ -359,6 +363,11 @@ async function callModel(
       // clear "try again" now.
       if (waitMs > 0 && Date.now() + waitMs < deadline) await new Promise((resolve) => setTimeout(resolve, waitMs));
     }
+  }
+  // The minute's tokens are gone. That is a "come back in a moment", not "the assistant is broken":
+  // the app can show a countdown instead of a dead end.
+  if (/http_429/.test(lastFailure)) {
+    throw new ApiError("assistant_busy", 429, MSG_BUSY, { retry_after_seconds: 20, last_failure: lastFailure });
   }
   throw new ApiError("assistant_unavailable", 503, MSG_PROVIDER_DOWN, { last_failure: lastFailure });
 }
