@@ -816,15 +816,17 @@ export function extractQuotes(answer: string): string[] {
 }
 
 /** Where each quoted span sits in the answer, so it can be replaced by the source's own text. */
-export function quoteSpans(answer: string): { start: number; end: number; text: string }[] {
-  const spans: { start: number; end: number; text: string }[] = [];
+export function quoteSpans(
+  answer: string,
+): { start: number; end: number; text: string; outerStart: number; outerEnd: number }[] {
+  const spans: { start: number; end: number; text: string; outerStart: number; outerEnd: number }[] = [];
   for (const pattern of QUOTE_PATTERNS) {
     for (const match of answer.matchAll(pattern)) {
       const inner = match[1];
       if (!inner) continue;
       const at = match.index ?? 0;
       const start = at + match[0].indexOf(inner);
-      spans.push({ start, end: start + inner.length, text: inner });
+      spans.push({ start, end: start + inner.length, text: inner, outerStart: at, outerEnd: at + match[0].length });
     }
   }
   return spans.sort((a, b) => a.start - b.start);
@@ -925,6 +927,10 @@ export async function verifyGroundedAnswer(
       resolved.set(index, exact[0]!);
       continue;
     }
+    // A single word in quotation marks is emphasis, not a quotation: it cannot put words in a
+    // source's mouth, and the model uses it constantly («مفضلا», «يُسن»). A span with two words or
+    // more is a claim about a text and has to be found.
+    if (!/\s/.test(spans[index]!.text)) continue;
     if (exact.length > 1) return { ok: false, reason: "quote_not_in_corpus", detail: quote.slice(0, 60) };
 
     const offered = await loadOffered();
@@ -969,7 +975,14 @@ export async function verifyGroundedAnswer(
   for (let index = spans.length - 1; index >= 0; index--) {
     const span = spans[index]!;
     const source = resolved.get(index);
-    if (!source) return { ok: false, reason: "quote_not_in_corpus", detail: span.text.slice(0, 60) };
+    if (!source) {
+      if (!/\s/.test(span.text)) {
+        // Unwrap it: the word stays, the quotation marks that implied a source go.
+        answer = answer.slice(0, span.outerStart) + span.text + answer.slice(span.outerEnd);
+        continue;
+      }
+      return { ok: false, reason: "quote_not_in_corpus", detail: span.text.slice(0, 60) };
+    }
     answer = answer.slice(0, span.start) + source.text + answer.slice(span.end);
   }
   return { ok: true, answer: answer.trim(), sources };

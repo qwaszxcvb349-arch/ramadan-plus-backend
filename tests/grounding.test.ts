@@ -325,3 +325,31 @@ describe("quote extraction", () => {
     expect(extractQuotes("قال «الصيام» فقط")).toEqual([]);
   });
 });
+
+describe("a one-word quotation", () => {
+  it("is emphasis, not a citation, and does not sink the answer", async () => {
+    // Measured live: «ما هو أفضل وقت للسحور؟» was refused because the model wrote «مفضلا» in
+    // quotation marks. One word cannot put words in a source's mouth.
+    const result = await verifyGroundedAnswer(
+      env,
+      {
+        answer: "الصيام «مفضلا» في رمضان، وقال الله تعالى: «كتب عليكم الصيام كما كتب على الذين من قبلكم».",
+        cites: ["q:2:183"],
+        insufficient: false,
+      },
+      { candidates: ["q:2:183"] },
+    );
+    expect(result.ok).toBe(true);
+    expect(result.ok && result.answer).not.toContain("«مفضلا»");
+    expect(result.ok && result.sources.map((s) => s.id)).toEqual(["q:2:183"]);
+  });
+
+  it("still refuses a two-word quotation that is not in the corpus", async () => {
+    const result = await verifyGroundedAnswer(
+      env,
+      { answer: "قال: «الصوم صحة» وهذا في المصدر.", cites: ["q:2:183"], insufficient: false },
+      { candidates: ["q:2:183"] },
+    );
+    expect(result.ok).toBe(false);
+  });
+});
