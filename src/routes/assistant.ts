@@ -38,7 +38,9 @@ const SYSTEM_PROMPT = `أنت مساعد تطبيق «رمضان بلس». قو�
 // The app shows these strings as-is, so each state says something true about itself.
 const MSG_NOT_CONFIGURED =
   "المساعد الذكي مش متاح دلوقتي\nلسه بيتفعّل، ومش مشكلة في تليفونك. جرّب تاني بعدين.";
-const MSG_DAILY_CAP = "المساعد الذكي مش متاح دلوقتي\nوصلنا للحد اليومي. جرّب تاني بكرة.";
+// The whole service is out of allowance for the day. Say what is true and what to do, without
+// making the person think their question was refused.
+const MSG_DAILY_CAP = "المساعد مشغول دلوقتي، جرّب تاني بكرة.";
 const MSG_PROVIDER_DOWN = "المساعد الذكي مش متاح دلوقتي\nفي مشكلة مؤقتة عندنا. جرّب تاني بعدين.";
 const MSG_BUSY = "المساعد مشغول شوية دلوقتي.\nاستنى عشرين ثانية وجرّب تاني.";
 
@@ -99,7 +101,15 @@ export async function enforceAssistantDailyCap(env: any): Promise<void> {
   )
     .bind(dayStart)
     .first();
-  if ((row?.count ?? 1) > limit) {
+  const count = row?.count ?? 1;
+  // Nothing to the person, but the log should say the allowance is running out before it runs out:
+  // the only way to see a growing service is a line that appears before the first refusal does.
+  for (const mark of [Math.floor(limit * 0.7), Math.floor(limit * 0.9)]) {
+    if (mark > 0 && count === mark) {
+      console.log(JSON.stringify({ event: "assistant_cap_warning", used: count, limit, percent: Math.round((count / limit) * 100) }));
+    }
+  }
+  if (count > limit) {
     throw new ApiError("assistant_unavailable", 503, MSG_DAILY_CAP);
   }
 }

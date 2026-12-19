@@ -50,7 +50,7 @@ ASSISTANT_MODEL = "qwen/qwen3.8-27b"
 # actually serves, and only then.
 ASSISTANT_MODEL_FALLBACK = ""
 # One budget for the whole service, because the model key is shared with ARTEMIS.
-ASSISTANT_GLOBAL_DAILY_LIMIT = "200"
+ASSISTANT_GLOBAL_DAILY_LIMIT = "800"
 MEDIA_MAX_IMAGE_BYTES = "8388608"
 MEDIA_MAX_VOICE_BYTES = "5242880"
 MEDIA_MAX_STICKER_BYTES = "1048576"

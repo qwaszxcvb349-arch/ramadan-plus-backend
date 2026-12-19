@@ -1957,7 +1957,7 @@ a server (messages, gifts, friend requests, group activity, group reminders).
 - Every `503` from this endpoint carries the code `assistant_unavailable` and one of three Arabic
   texts, all meant to be shown as-is, so the client needs one branch. The states are:
   no model key configured (below), the daily budget spent
-  (`المساعد الذكي مش متاح دلوقتي` / `وصلنا للحد اليومي. جرّب تاني بكرة.`), and the provider failing
+  (`المساعد مشغول دلوقتي، جرّب تاني بكرة.`), and the provider failing
   (`المساعد الذكي مش متاح دلوقتي` / `في مشكلة مؤقتة عندنا. جرّب تاني بعدين.`).
 - While no model key is configured, `POST /assistant/ask` answers `503` with the code
   `assistant_unavailable` and this exact Arabic text, meant to be shown as-is:
