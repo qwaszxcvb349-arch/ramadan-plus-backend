@@ -1102,9 +1102,10 @@ returns, so a header and a list cannot disagree.
 
 ### The assistant, from outside the app
 
-The assistant lives at **`POST /v1/assistant/ask`** (and `POST /v1/assistant/ask/stream`), with the
-account's token. There is no `/api/assist` on this worker and there will not be: the API is under
-`/v1`, and a second path would be a second thing to keep in step. The model key never leaves the
+The assistant lives at **`POST /v1/assistant/ask`** (and `POST /v1/assistant/ask/stream`), and at
+**`POST /api/assist`**, which is the same handler under the name the page has always called - one
+implementation, two doors, so a client on either gets the same answer, the same refusals and the same
+429. Both need the account's token, and both are answered with CORS for the app's origin. The model key never leaves the
 server; a client that calls a public AI endpoint directly is calling somebody else's service, with
 its own limits (the one the web used answered `402 Free limit reached: 1 reply every 45 seconds per
 network`, and `400 Invalid model` for the model it named).
@@ -1119,6 +1120,13 @@ POST /v1/assistant/ask        Authorization: Bearer <token>
       "sources": [], "decline_reason": "insufficient", "retrieval_found": 33, … }
 503 { "error": { "code": "assistant_unavailable", "message": "…", "last_failure": "…" } }
 ```
+
+When the provider's minute is spent the answer is **429 `assistant_busy`** with
+`retry_after_seconds: 20` and an Arabic sentence to show as a countdown - the assistant is not
+broken, it is busy - and a call that still fails answers `503 assistant_unavailable`. The first
+provider is a free Groq model with a per-minute token ceiling shared by every user of the app; when
+that ceiling is hit, **Workers AI on the same Cloudflare account** answers instead (no second key, no
+card, its own free daily allowance).
 
 A decline is a **200 with `status: "declined"`**: "we do not know" is not "something broke", and the
 app shows the Arabic sentence as it is. The whole call is bounded - one attempt may take 6 seconds,

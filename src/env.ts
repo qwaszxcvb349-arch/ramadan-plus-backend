@@ -20,6 +20,8 @@ export interface Env {
   PBKDF2_ITERATIONS: string;
   ASSISTANT_DAILY_LIMIT: string;
   ASSISTANT_MODEL: string;
+  /** Workers AI model used when the main provider is out of tokens for the minute. */
+  ASSISTANT_AI_MODEL?: string;
   /** Tried when the configured model is rejected outright (400/404) or keeps failing. */
   ASSISTANT_MODEL_FALLBACK?: string;
   ASSISTANT_GLOBAL_DAILY_LIMIT: string;

@@ -17,7 +17,7 @@ import pointRoutes from "./routes/points";
 import groupRoutes, { fireDueGroupReminders } from "./routes/groups";
 import worshipRoutes from "./routes/worship";
 import notificationRoutes from "./routes/notifications";
-import assistantRoutes from "./routes/assistant";
+import assistantRoutes, { askOnce } from "./routes/assistant";
 import referenceRoutes from "./routes/references";
 import selfHealRoutes from "./routes/selfheal";
 import statusRoutes from "./routes/statuses";
@@ -73,8 +73,16 @@ function originPermitted(origin: string, allowed: Set<string>): boolean {
 }
 
 app.use("/v1/*", async (c, next) => {
+  return corsAndContinue(c, next);
+});
+
+app.use("/api/*", async (c, next) => {
+  return corsAndContinue(c, next);
+});
+
+async function corsAndContinue(c: any, next: any) {
   const origin = c.req.header("origin");
-  const extra = (c.env.APP_ORIGINS ?? "").split(",").map((o) => o.trim()).filter(Boolean);
+  const extra = (c.env.APP_ORIGINS ?? "").split(",").map((o: string) => o.trim()).filter(Boolean);
   const allowed = new Set([...DEFAULT_APP_ORIGINS, ...extra]);
   const permit = origin !== undefined && originPermitted(origin, allowed);
   const corsHeaders = (h: Headers) => {
@@ -94,11 +102,20 @@ app.use("/v1/*", async (c, next) => {
   await next();
   // Set on the finished response rather than on the context, so nothing downstream can drop them.
   corsHeaders(c.res.headers);
-});
+}
 
 // Which build is answering matters: a report of "it says 503" is unusable if nobody can tell the
 // running code apart from the last deploy. The commit comes from the deploy, the version id from
 // Cloudflare itself, and neither is ever absent in a way that could be mistaken for a build name.
+/**
+ * The page's own door to the assistant.
+ *
+ * It has called `/api/assist` since before this server had an assistant, and it is the path it falls
+ * back to when `/v1/assistant/ask` fails. Two names for one handler, so a client on either gets the
+ * same answer, the same refusals and the same 429 - and no third implementation to keep in step.
+ */
+app.post("/api/assist", requireAuth, askOnce);
+
 app.get("/v1/health", (c) =>
   c.json({
     status: "ok",

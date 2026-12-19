@@ -234,8 +234,8 @@ const PROMPT_SOURCES = 10;
 // What the model actually reads. Thirty-three passages of five hundred characters is a prompt the
 // provider charges for and the model loses the question inside; the eight closest, each still long
 // enough to quote from, answer better and cost a quarter of the tokens.
-const PROMPT_SOURCE_CHARS = 260;
-const MAX_PROMPT_SOURCES = 5;
+const PROMPT_SOURCE_CHARS = 320;
+const MAX_PROMPT_SOURCES = 7;
 
 function candidateBlock(sources: GroundingSource[]): string {
   return sources
@@ -364,6 +364,27 @@ async function callModel(
       if (waitMs > 0 && Date.now() + waitMs < deadline) await new Promise((resolve) => setTimeout(resolve, waitMs));
     }
   }
+  // The provider's minute is spent. Workers AI is the same Cloudflare account, needs no key of its
+  // own and no card, and has its own free daily allowance - so a busy minute is answered by a
+  // smaller model instead of by an error.
+  if (env.AI) {
+    try {
+      const fallback = await env.AI.run(env.ASSISTANT_AI_MODEL ?? "@cf/meta/llama-3.1-8b-instruct", {
+        messages,
+        max_tokens: 400,
+        temperature: 0.2,
+      });
+      const content = (fallback as any)?.response ?? (fallback as any)?.choices?.[0]?.message?.content;
+      if (content) {
+        console.log(JSON.stringify({ event: "assistant_ai_fallback", reason: lastFailure.slice(0, 120) }));
+        return parseModelJson(String(content));
+      }
+    } catch (error) {
+      console.warn(
+        JSON.stringify({ event: "assistant_ai_fallback_failed", failure: String((error as Error)?.message ?? error).slice(0, 200) }),
+      );
+    }
+  }
   // The minute's tokens are gone. That is a "come back in a moment", not "the assistant is broken":
   // the app can show a countdown instead of a dead end.
   if (/http_429/.test(lastFailure)) {
@@ -473,7 +494,14 @@ async function record(env: any, userId: string, question: string, result: Answer
   return requestId;
 }
 
-assistant.post("/assistant/ask", requireAuth, async (c) => {
+/**
+ * One question, answered.
+ *
+ * Exported because the app has two doors to it: `/v1/assistant/ask`, and `/api/assist` - the path
+ * the page has been calling since before this server had an assistant. One implementation, two
+ * names, so a client on either path gets the same answer, the same refusals and the same 429.
+ */
+export async function askOnce(c: any) {
   const { user } = auth(c);
   const dailyLimit = Number(c.env.ASSISTANT_DAILY_LIMIT ?? 30);
   await enforceRateLimit(c.env, "assistant-daily", user.id, dailyLimit, 86400);
@@ -494,7 +522,9 @@ assistant.post("/assistant/ask", requireAuth, async (c) => {
   if (!cached) await writeCache(c.env, key, result);
   const requestId = await record(c.env, user.id, body.question, result);
   return c.json({ ...result, request_id: requestId, cached: Boolean(cached), context_turns: history.length });
-});
+}
+
+assistant.post("/assistant/ask", requireAuth, askOnce);
 
 assistant.post("/assistant/ask/stream", requireAuth, async (c) => {
   const { user } = auth(c);

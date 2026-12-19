@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { env, fetchMock } from "cloudflare:test";
+import { SELF, env, fetchMock } from "cloudflare:test";
 import { api, newUser } from "./helpers";
 import { QURAN_2_183, seedGrounding } from "./grounding-fixture";
 
