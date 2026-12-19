@@ -42,12 +42,28 @@ export function normalizeArabic(input: string): string {
     .toLowerCase();
 }
 
+/**
+ * The words the corpus uses for the same thing. A person asks about «السحور»; the verse that
+ * settles when it ends says «حتى يتبين لكم الخيط الأبيض من الخيط الأسود من الفجر» and never uses the
+ * word. Without this the question retrieves fiqh about prayer times and nothing about eating before
+ * dawn, and the assistant refuses a question the corpus answers plainly.
+ */
+const QUERY_EXPANSIONS: { match: RegExp; add: string[] }[] = [
+  { match: /سحور/, add: ["الفجر", "الخيط", "يتبين"] },
+  { match: /ليل[ةه] القدر/, add: ["القدر", "شهر", "نزل"] },
+];
+
 export function queryTokens(question: string, max = 12): string[] {
+  const normalized = normalizeArabic(question);
   const seen = new Set<string>();
-  for (const token of normalizeArabic(question).split(" ")) {
+  for (const token of normalized.split(" ")) {
     if (token.length < 3) continue;
     if (STOPWORDS.has(token)) continue;
     seen.add(token);
+  }
+  for (const rule of QUERY_EXPANSIONS) {
+    if (!rule.match.test(normalized)) continue;
+    for (const extra of rule.add) seen.add(extra);
   }
   return [...seen].slice(0, max);
 }
