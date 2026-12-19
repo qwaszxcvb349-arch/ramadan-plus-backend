@@ -5,6 +5,7 @@ import {
   decidePath,
   kindOf,
   looksReligious,
+  shortlistOf,
   workersAiModels,
 } from "../src/routes/assistant";
 import type { Env } from "../src/env";
@@ -104,5 +105,24 @@ describe("question routing", () => {
     expect(kindOf({ kind: "other" })).toBeNull();
     expect(kindOf({})).toBeNull();
     expect(kindOf(null)).toBeNull();
+  });
+});
+
+describe("shortlistOf", () => {
+  const src = (id: string, type: string) => ({ id, type }) as never;
+  it("leaves the ranking alone when a verse is already in it", () => {
+    const list = [src("f:1", "fiqh"), src("q:2:187", "quran"), src("f:2", "fiqh")];
+    expect(shortlistOf(list, 3).map((s: any) => s.id)).toEqual(["f:1", "q:2:187", "f:2"]);
+  });
+
+  it("reserves the last slot for a verse the ranking pushed out", () => {
+    const list = [src("f:1", "fiqh"), src("f:2", "fiqh"), src("f:3", "fiqh"), src("q:2:187", "quran")];
+    const picked = shortlistOf(list, 3).map((s: any) => s.id);
+    expect(picked).toEqual(["f:1", "f:2", "q:2:187"]);
+  });
+
+  it("does nothing when no verse was retrieved", () => {
+    const list = [src("f:1", "fiqh"), src("f:2", "fiqh")];
+    expect(shortlistOf(list, 3).map((s: any) => s.id)).toEqual(["f:1", "f:2"]);
   });
 });

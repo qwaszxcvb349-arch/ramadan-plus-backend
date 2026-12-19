@@ -493,6 +493,22 @@ const RELIGIOUS_MARKERS = [
 ];
 
 
+
+/**
+ * The prompt's shortlist, with one rule on top of the ranking: if any verse was retrieved, a verse
+ * is shown. Fiqh passages are longer and match more of a question's words, so they fill the top of
+ * the list and the verse that actually settles the question - «وكلوا واشربوا حتى يتبين لكم الخيط
+ * الأبيض من الخيط الأسود من الفجر» for a question about suhoor - never reaches the model. One
+ * reserved slot costs one fiqh passage and buys the evidence underneath it.
+ */
+export function shortlistOf(candidates: GroundingSource[], limit = MAX_PROMPT_SOURCES): GroundingSource[] {
+  const picked = candidates.slice(0, limit);
+  if (picked.some((source) => source.type === "quran")) return picked;
+  const verse = candidates.find((source) => source.type === "quran");
+  if (verse && picked.length) picked[picked.length - 1] = verse;
+  return picked;
+}
+
 /**
  * Which way a question goes, decided before the model is called. Three outcomes and no fourth:
  * a religious question with nothing to cite is refused, a question with no candidate material is
@@ -564,7 +580,7 @@ export async function answerQuestion(env: any, question: string, history: Turn[]
   }
 
   const startedAt = Date.now();
-  const shortlist = candidates.slice(0, MAX_PROMPT_SOURCES);
+  const shortlist = shortlistOf(candidates);
   const ids = shortlist.map((c) => c.id);
   // With nothing retrieved, the only question worth asking the model is the general one: a religious
   // question with no candidate cannot be answered from the corpus, and asking anyway only invites
