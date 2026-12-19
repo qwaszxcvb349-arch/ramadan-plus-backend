@@ -148,3 +148,69 @@ describe("restoring into another account", () => {
     expect(wrongShape.body.error.code).toBe("validation_failed");
   });
 });
+
+describe("export and import, the pair the app calls", () => {
+  it("exports the account, and imports it back on a fresh one without minting points", async () => {
+    const user = await newUser("سالم");
+    // Real activity: a deed and a Quran page, so the balance is earned, not claimed.
+    const day = await api("/daily/today", { token: user.token });
+    await api("/sync", {
+      method: "POST",
+      token: user.token,
+      body: { events: [{ kind: "daily_deed", date: day.body.date, deed_id: day.body.items[0].deed_id }] },
+    });
+    await api("/sync", { method: "POST", token: user.token, body: { events: [{ kind: "quran_page", date: day.body.date, page: 7 }] } });
+    await api("/quran/bookmarks", { method: "POST", token: user.token, body: { surah: 2, ayah: 255, page: 42, label: "الكرسي" } });
+
+    const exported = await api("/me/export", { token: user.token });
+    expect(exported.status).toBe(200);
+    expect(exported.body.points.balance).toBe(20);
+    expect(exported.body.points.events).toHaveLength(2);
+    expect(exported.body.bookmarks).toHaveLength(1);
+    expect(exported.body.account.display_name).toBe("سالم");
+
+    // A brand-new account imports the file. Its worship rows come back, and its points are earned
+    // again by replaying the events - never copied from the file's balance.
+    const fresh = await newUser("جديد");
+    const imported = await api("/me/import", { method: "POST", token: fresh.token, body: exported.body });
+    expect(imported.status).toBe(200);
+    expect(imported.body.points.replayed).toBe(2);
+    expect(imported.body.points.balance).toBe(20);
+    const freshPoints = await api("/points", { token: fresh.token });
+    expect(freshPoints.body.balance).toBe(20);
+
+    // Importing the same file again is a no-op, not a second helping.
+    const twice = await api("/me/import", { method: "POST", token: fresh.token, body: exported.body });
+    expect(twice.body.points.replayed).toBe(0);
+    expect(twice.body.points.already_there).toBe(2);
+    expect(twice.body.points.balance).toBe(20);
+  });
+
+  it("ignores a balance somebody typed into the file", async () => {
+    const user = await newUser("سالم");
+    const exported = await api("/me/export", { token: user.token });
+    const forged = {
+      ...exported.body,
+      points: { balance: 999999, level: 13, events: [{ kind: "fajr_record", source_id: "2026-12-01" }] },
+    };
+    const imported = await api("/me/import", { method: "POST", token: user.token, body: forged });
+    expect(imported.status).toBe(200);
+    // The one honest event is worth 25; the 999999 in the file bought nothing.
+    expect(imported.body.points.balance).toBe(25);
+    expect(imported.body.points.replayed).toBe(1);
+  });
+
+  it("refuses a file that is not a backup, and works for a guest account", async () => {
+    const guest = await api("/auth/anonymous", { method: "POST", body: { device_id: "guest-export-1", platform: "android" } });
+    const token = guest.body.tokens.access_token as string;
+    const exported = await api("/me/export", { token });
+    expect(exported.status).toBe(200);
+    expect(exported.body.points.balance).toBe(0);
+    expect(exported.body.points.events).toEqual([]);
+
+    const junk = await api("/me/import", { method: "POST", token, body: { hello: "world" } });
+    expect(junk.status).toBe(400);
+    const noToken = await api("/me/export");
+    expect(noToken.status).toBe(401);
+  });
+});

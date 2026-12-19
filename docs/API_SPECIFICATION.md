@@ -938,6 +938,41 @@ message's `sender`, so a screen can draw its own Arabic fallback instead of a na
 the flag that fixes "the name turns into ضيف after the first message":** an app that finds it `true`
 should send the name it already has instead of leaving the guest label on every message it writes.
 
+### Export and import: `GET /v1/me/export`, `POST /v1/me/import`
+
+The same document `GET /v1/backup` produces, plus the points that earned the balance. Works for a
+guest account with a device token exactly as it does for an email account.
+
+```json
+GET /v1/me/export →
+{ "schema_version": 1, "exported_at": "…",
+  "account": { "display_name": "…", "username": "…", "bio": null, "country": null, "timezone": "Africa/Cairo", … },
+  "settings": { … }, "phones": [], "devices": [ … ],
+  "progress": { "quran": {…}, "khatma": {…}, "fajr": [{"date": "…"}], "deeds": [{"date": "…", "deed_id": "deed-07", "completed_at": "…"}] },
+  "bookmarks": [ … ], "notes": [ … ],
+  "counts": { "friends": 0, "groups": 0 },
+  "earned": { "points": 45, "level": 1, "badges": 2, "titles": 0, "frames": 0, "certificates": 0 },
+  "points": { "balance": 45, "level": 1,
+              "events": [{ "kind": "daily_deed", "source_id": "2026-12-18:deed-33", "amount": 15, "created_at": "…" }] } }
+```
+
+`POST /v1/me/import` takes that file back, with the same merge rules as `POST /backup/restore`
+(`?mode=merge` by default, `?mode=replace` to rebuild the worship rows first), and returns the restore
+report plus what the points did:
+
+```json
+200 { "mode": "merge", "restored": { "quran": {…}, "bookmarks": {…}, … },
+      "ignored": ["account", "phones", "devices", "points", …],
+      "points": { "replayed": 2, "already_there": 0, "refused": 0, "balance": 20, "level": 1,
+                  "level_name_ar": "بداية الطريق" }, "at": "…" }
+```
+
+**The points half is a replay, not a copy.** Each event in the file is awarded again through the same
+table and the same `(user, kind, source_id)` uniqueness the live app uses: importing the same file
+twice awards nothing twice (`already_there`), and a balance typed into the file buys nothing - the
+worst a forged file can do is claim an event, and the server decides what that event is worth. An
+unknown `kind` is counted in `refused` instead of failing the whole import.
+
 ### One person, several phones
 
 **The identity is `user.id`.** It is issued at sign-in, it is the same number on every device, and

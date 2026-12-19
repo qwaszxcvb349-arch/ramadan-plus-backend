@@ -1,9 +1,12 @@
 import { Hono } from "hono";
+import type { Context } from "hono";
+import type { UserRow } from "../lib/auth";
 import { z } from "zod";
 import type { App } from "../types";
 import { auth, mapSettings, requireAuth } from "../lib/auth";
 import { errors, nowIso, parseJson } from "../lib/http";
 import { enforceRateLimit } from "../lib/ratelimit";
+import { POINT_VALUES, awardPoints, getPointsSummary } from "../domain/points";
 
 /**
  * One file that holds everything the account owns, and one call that puts it back.
@@ -47,9 +50,7 @@ async function freeId(
 }
 
 
-backupRoutes.get("/backup", requireAuth, async (c) => {
-  const { user } = auth(c);
-  await enforceRateLimit(c.env, "backup-export", user.id, 10, 3600);
+async function buildExport(c: Context<App>, user: UserRow) {
 
   const one = (sql: string) => c.env.DB.prepare(sql).bind(user.id).first<any>();
   const all = (sql: string) => c.env.DB.prepare(sql).bind(user.id).all<any>();
@@ -81,7 +82,7 @@ backupRoutes.get("/backup", requireAuth, async (c) => {
         .all<any>()
     : { results: [] as any[] };
 
-  return c.json({
+  return {
     schema_version: SCHEMA_VERSION,
     exported_at: nowIso(),
     account: {
@@ -112,6 +113,46 @@ backupRoutes.get("/backup", requireAuth, async (c) => {
     counts: { friends: social?.friends ?? 0, groups: social?.groups ?? 0 },
     // Read-only, for the person reading the file: a restore never takes these from it.
     earned: earned ?? null,
+  };
+}
+
+backupRoutes.get("/backup", requireAuth, async (c) => {
+  const { user } = auth(c);
+  await enforceRateLimit(c.env, "backup-export", user.id, 10, 3600);
+  return c.json(await buildExport(c, user));
+});
+
+/**
+ * The same file, plus the points that earned the balance.
+ *
+ * `GET /backup` says what the account owns and deliberately leaves the points out, because a
+ * restore must not be able to hand them back from a file somebody edited. This route is the one a
+ * person reads: it carries the balance and the events behind it, so a phone can show "you have 45,
+ * and here is what made them". `POST /me/import` re-earns those events rather than trusting the
+ * number - see the replay there.
+ */
+backupRoutes.get("/me/export", requireAuth, async (c) => {
+  const { user } = auth(c);
+  await enforceRateLimit(c.env, "backup-export", user.id, 10, 3600);
+  const doc = await buildExport(c, user);
+  const events = await c.env.DB.prepare(
+    `SELECT kind, source_id, amount, created_at FROM point_events WHERE user_id = ? ORDER BY created_at`,
+  )
+    .bind(user.id)
+    .all<any>();
+  return c.json({
+    ...doc,
+    points: {
+      balance: doc.earned?.points ?? 0,
+      level: doc.earned?.level ?? 1,
+      // The evidence, not the total: an import replays these through the server's own table.
+      events: (events.results ?? []).map((e: any) => ({
+        kind: e.kind,
+        source_id: e.source_id,
+        amount: e.amount,
+        created_at: e.created_at,
+      })),
+    },
   });
 });
 
@@ -133,12 +174,20 @@ const BackupDoc = z.object({
   notes: z.array(z.any()).max(MAX_ROWS).optional(),
   counts: z.any().optional(),
   earned: z.any().optional(),
+  // Only `/me/export` writes this. A restore replays the events; the balance in it is never trusted.
+  points: z
+    .object({
+      balance: z.number().optional(),
+      level: z.number().optional(),
+      events: z
+        .array(z.object({ kind: z.string().max(40), source_id: z.string().max(120) }).passthrough())
+        .max(MAX_ROWS)
+        .optional(),
+    })
+    .optional(),
 });
 
-backupRoutes.post("/backup/restore", requireAuth, async (c) => {
-  const { user } = auth(c);
-  await enforceRateLimit(c.env, "backup-restore", user.id, 5, 3600);
-
+async function readBackupDoc(c: Context<App>) {
   const raw = await c.req.text();
   if (raw.length > MAX_BODY_BYTES) {
     throw errors.validation({ body: "That file is larger than 2 MB, which is not a RAMADAN+ backup." });
@@ -161,7 +210,10 @@ backupRoutes.post("/backup/restore", requireAuth, async (c) => {
       schema_version: `This build restores schema_version ${SCHEMA_VERSION}, and that file says ${doc.schema_version}.`,
     });
   }
-  const mode = (c.req.query("mode") ?? "merge") === "replace" ? "replace" : "merge";
+  return doc;
+}
+
+async function applyRestore(c: Context<App>, user: UserRow, doc: z.infer<typeof BackupDoc>, mode: "merge" | "replace") {
   const now = nowIso();
   const restored: Record<string, Collection> = {};
   const bump = (key: string, ok: boolean) => {
@@ -351,12 +403,70 @@ backupRoutes.post("/backup/restore", requireAuth, async (c) => {
     bump("settings", true);
   }
 
-  return c.json({
+  return {
     mode,
     restored,
     // Named so the answer is explicit rather than silent about what a file cannot put back.
     ignored: ["account", "phones", "devices", "points", "badges", "titles", "frames", "certificates", "friends", "groups"],
     at: now,
+  };
+}
+
+backupRoutes.post("/backup/restore", requireAuth, async (c) => {
+  const { user } = auth(c);
+  await enforceRateLimit(c.env, "backup-restore", user.id, 5, 3600);
+  const doc = await readBackupDoc(c);
+  const mode = (c.req.query("mode") ?? "merge") === "replace" ? "replace" : "merge";
+  return c.json(await applyRestore(c, user, doc, mode));
+});
+
+/**
+ * `POST /me/import`: the file from `GET /me/export`, put back.
+ *
+ * The worship half is the same restore as `/backup/restore` - one implementation, one set of merge
+ * rules. The points half is a **replay**: each event in the file is awarded again through the same
+ * table and the same `(user, kind, source_id)` uniqueness the live app uses, so importing a file
+ * twice awards nothing twice, and a hand-edited file cannot mint a balance - the worst it can do is
+ * claim an event, and the server decides what that event is worth. Any `balance` number in the file
+ * is ignored.
+ */
+backupRoutes.post("/me/import", requireAuth, async (c) => {
+  const { user } = auth(c);
+  await enforceRateLimit(c.env, "backup-restore", user.id, 5, 3600);
+  const doc = await readBackupDoc(c);
+  const mode = (c.req.query("mode") ?? "merge") === "replace" ? "replace" : "merge";
+  const result = await applyRestore(c, user, doc, mode);
+
+  const events: { kind: string; source_id: string }[] = Array.isArray((doc as any).points?.events)
+    ? (doc as any).points.events
+    : [];
+  let replayed = 0;
+  let alreadyThere = 0;
+  let refused = 0;
+  for (const event of events.slice(0, 5000)) {
+    if (typeof event?.kind !== "string" || typeof event?.source_id !== "string") {
+      refused += 1;
+      continue;
+    }
+    if (!(event.kind in POINT_VALUES)) {
+      refused += 1;
+      continue;
+    }
+    const award = await awardPoints(c.env, user.id, event.kind, event.source_id);
+    if (award.duplicate) alreadyThere += 1;
+    else replayed += 1;
+  }
+  const points = await getPointsSummary(c.env, user.id);
+  return c.json({
+    ...result,
+    points: {
+      replayed,
+      already_there: alreadyThere,
+      refused,
+      balance: points.balance,
+      level: points.level,
+      level_name_ar: points.level_name_ar,
+    },
   });
 });
 
