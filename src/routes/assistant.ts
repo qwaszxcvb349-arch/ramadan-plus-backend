@@ -347,6 +347,9 @@ async function callModel(
       const retryable = res.status === 429 || res.status >= 500;
       const modelRejected = res.status === 400 || res.status === 404;
       if (modelRejected) break; // try the next model instead of the same bad request again
+      // A per-minute token limit is spent for the whole minute: waiting and asking the same model
+      // again only burns the budget the second model could have used. Switch now.
+      if (res.status === 429) break;
       if (!retryable) break;
       // A rate limit is a wait, not a failure. The provider tells us how long in its own header or
       // in the message; either way the wait is capped so a request cannot hang the screen.
@@ -399,6 +402,7 @@ export async function answerQuestion(env: any, question: string, history: Turn[]
     return decline("no_source", 0);
   }
 
+  const startedAt = Date.now();
   const shortlist = candidates.slice(0, MAX_PROMPT_SOURCES);
   const ids = shortlist.map((c) => c.id);
   let raw = await callModel(env, question, history, shortlist);
@@ -406,7 +410,7 @@ export async function answerQuestion(env: any, question: string, history: Turn[]
   // Retrieval found something and the model refused it. Asking once more, told plainly that these
   // sources are on the subject, turns most of those into a grounded answer; a question the corpus
   // truly does not cover still comes back refused, which is the only case worth refusing.
-  if ((!outcome.ok || !outcome.sources.length) && shortlist.length > 0) {
+  if ((!outcome.ok || !outcome.sources.length) && shortlist.length > 0 && Date.now() - startedAt < 4000) {
     console.log(JSON.stringify({ event: "assistant_repair", reason: outcome.ok ? "no_sources" : outcome.reason }));
     raw = await callModel(env, question, history, shortlist, true);
     outcome = await verifyGroundedAnswer(env, raw, { candidates: ids });
@@ -464,7 +468,7 @@ assistant.post("/assistant/ask", requireAuth, async (c) => {
   const { user } = auth(c);
   const dailyLimit = Number(c.env.ASSISTANT_DAILY_LIMIT ?? 30);
   await enforceRateLimit(c.env, "assistant-daily", user.id, dailyLimit, 86400);
-  await enforceRateLimit(c.env, "assistant-minute", user.id, 6, 60);
+  await enforceRateLimit(c.env, "assistant-minute", user.id, 12, 60);
   await enforceAssistantDailyCap(c.env);
   const body = await parseJson(
     c,
