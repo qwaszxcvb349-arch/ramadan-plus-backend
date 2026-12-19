@@ -124,6 +124,12 @@ app.get("/v1/health", (c) =>
     worker_version: c.env.CF_VERSION_METADATA?.id ?? null,
     time: new Date().toISOString(),
     environment: c.env.ENVIRONMENT,
+    // Which providers the assistant actually has at runtime. A fallback that is configured but not
+    // bound is worse than none: it reads as redundancy in the code and does nothing in production.
+    assistant: {
+      primary: c.env.ASSISTANT_MODEL ?? null,
+      fallback: c.env.AI ? (c.env.ASSISTANT_AI_MODEL ?? "@cf/meta/llama-3.1-8b-instruct") : null,
+    },
   }),
 );
 
