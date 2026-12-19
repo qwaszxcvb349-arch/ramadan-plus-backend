@@ -17,7 +17,7 @@ import pointRoutes from "./routes/points";
 import groupRoutes, { fireDueGroupReminders } from "./routes/groups";
 import worshipRoutes from "./routes/worship";
 import notificationRoutes from "./routes/notifications";
-import assistantRoutes, { askOnce } from "./routes/assistant";
+import assistantRoutes, { askOnce, workersAiModels } from "./routes/assistant";
 import referenceRoutes from "./routes/references";
 import selfHealRoutes from "./routes/selfheal";
 import statusRoutes from "./routes/statuses";
@@ -128,7 +128,7 @@ app.get("/v1/health", (c) =>
     // bound is worse than none: it reads as redundancy in the code and does nothing in production.
     assistant: {
       primary: c.env.ASSISTANT_MODEL ?? null,
-      fallback: c.env.AI ? (c.env.ASSISTANT_AI_MODEL ?? "@cf/meta/llama-3.1-8b-instruct") : null,
+      fallback: c.env.AI ? workersAiModels(c.env)[0] ?? null : null,
     },
   }),
 );

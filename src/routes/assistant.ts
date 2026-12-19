@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { z } from "zod";
+import type { Env } from "../env";
 import type { App } from "../types";
 import { auth, requireAuth } from "../lib/auth";
 import { ApiError, errors, nowIso, parseJson } from "../lib/http";
@@ -368,21 +369,29 @@ async function callModel(
   // own and no card, and has its own free daily allowance - so a busy minute is answered by a
   // smaller model instead of by an error.
   if (env.AI) {
-    try {
-      const fallback = await env.AI.run(env.ASSISTANT_AI_MODEL ?? "@cf/meta/llama-3.1-8b-instruct", {
-        messages,
-        max_tokens: 400,
-        temperature: 0.2,
-      });
-      const content = (fallback as any)?.response ?? (fallback as any)?.choices?.[0]?.message?.content;
-      if (content) {
-        console.log(JSON.stringify({ event: "assistant_ai_fallback", reason: lastFailure.slice(0, 120) }));
-        return parseModelJson(String(content));
+    for (const model of workersAiModels(env)) {
+      try {
+        const fallback = await env.AI.run(model as never, {
+          messages,
+          max_tokens: 400,
+          temperature: 0.2,
+        } as never);
+        const content = (fallback as any)?.response ?? (fallback as any)?.choices?.[0]?.message?.content;
+        if (content) {
+          const parsed = parseModelJson(String(content));
+          if (parsed) {
+            console.log(JSON.stringify({ event: "assistant_ai_fallback", model, reason: lastFailure.slice(0, 120) }));
+            return parsed;
+          }
+          lastFailure = `ai_not_json:${model}`;
+          continue;
+        }
+      } catch (error) {
+        // A retired model id answers 5028 and nothing else. The list below is ordered so a model
+        // that disappears costs one failed call, not the fallback.
+        lastFailure = `ai_failed:${model}:${String((error as Error)?.message ?? error).slice(0, 160)}`;
+        console.warn(JSON.stringify({ event: "assistant_ai_fallback_failed", model, failure: lastFailure.slice(0, 260) }));
       }
-    } catch (error) {
-      console.warn(
-        JSON.stringify({ event: "assistant_ai_fallback_failed", failure: String((error as Error)?.message ?? error).slice(0, 200) }),
-      );
     }
   }
   // The minute's tokens are gone. That is a "come back in a moment", not "the assistant is broken":
@@ -391,6 +400,19 @@ async function callModel(
     throw new ApiError("assistant_busy", 429, MSG_BUSY, { retry_after_seconds: 20, last_failure: lastFailure });
   }
   throw new ApiError("assistant_unavailable", 503, MSG_PROVIDER_DOWN, { last_failure: lastFailure });
+}
+
+
+/**
+ * The Workers AI models the fallback may use, best first. These ids rot: one was retired on
+ * 2026-05-30 and the fallback kept answering "busy" for weeks because the id was hardcoded. The
+ * first entry is the one measured against the corpus; the rest are there so a retirement costs one
+ * failed call instead of the whole fallback.
+ */
+export function workersAiModels(env: Env): string[] {
+  const configured = (env.ASSISTANT_AI_MODEL ?? "").trim();
+  const defaults = ["@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/ibm-granite/granite-4.0-h-micro"];
+  return [...new Set([configured, ...defaults].filter((m) => m.length > 0))];
 }
 
 /** Models wrap JSON in prose or fences often enough that this has to be forgiving about that. */
