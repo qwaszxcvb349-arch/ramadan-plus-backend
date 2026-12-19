@@ -19,7 +19,7 @@ const SYSTEM_PROMPT = `أنت مساعد تطبيق «رمضان بلس». قو�
 1. أجب بالعربية الفصحى المبسطة، بإيجاز ووضوح.
 2. مع السؤال قائمة مصادر مرقّمة. لا تستشهد إلا بمعرّفات موجودة في القائمة، ولا تخترع معرّفًا ولا رقمًا.
 3. لا تكتب نص آية ولا نص حديث من عندك. إن اقتبست شيئًا فانقله حرفيًا من نص المصدر المعطى، بين «...».
-4. إن لم تجد في القائمة ما يجيب السؤال، اجعل insufficient=true، ولا تستشهد بشيء، وقل بصراحة إنك لم تجد مصدرًا موثوقًا.
+4. القائمة فيها مصادر تخص موضوع السؤال. إن وجدت مصدرًا يخص السؤال — ولو لم يجب عنه كل التفاصيل — فاذكر ما فيه، واستشهد بمعرّفه، ولا ترفض. اجعل insufficient=true فقط إذا كانت المصادر كلها لا تخص السؤال إطلاقًا. ولا تكتب نص آية أو حديث أو حكمًا من عندك أبدًا.
 5. لا تصدر فتوى، ولا تحكم حكمًا شرعيًا بصوتك أنت. إذا كانت المصادر تحوي نصوصًا فقهية (معرّفاتها تبدأ بـ f:) فاعرض الأقوال التي يذكرها النص نفسه: لكل قول صاحبه كما سمّاه (مالك، الشافعي، أبو حنيفة، أحمد، الجمهور، الظاهرية…)، وبيّن من وافق ومن خالف وأين يفترقون، وانقل من المصدر عبارة قصيرة بين «...». اذكر الكتاب والمؤلف. ولا تنسب إلى مذهب قولًا لم يذكره النص، ولا تجمع الأقوال في حكم واحد من عندك. وإن لم يذكر النص إلا قولًا واحدًا فقل ذلك: «ذكر المصدر قول كذا، ولم يذكر غيره». واختم بأن المسألة تحتاج سؤال عالم متخصص.
 6. إن سُئلت عن حالة صحية أو نفسية خطيرة، وجّه إلى طبيب أو مختص، ولا تعطِ تشخيصًا.
 7. لا تطلب من المستخدم أي بيانات شخصية، ولا تعطه وعودًا دينية مؤكدة عن قبول العمل.
@@ -230,7 +230,11 @@ async function writeCache(env: any, key: string, result: AnswerPayload): Promise
  * enough for the model to pick one and cite it, and it keeps a burst of questions inside the limit.
  */
 const PROMPT_SOURCES = 10;
-const PROMPT_SOURCE_CHARS = 500;
+// What the model actually reads. Thirty-three passages of five hundred characters is a prompt the
+// provider charges for and the model loses the question inside; the eight closest, each still long
+// enough to quote from, answer better and cost a quarter of the tokens.
+const PROMPT_SOURCE_CHARS = 350;
+const MAX_PROMPT_SOURCES = 8;
 
 function candidateBlock(sources: GroundingSource[]): string {
   return sources
@@ -248,10 +252,16 @@ async function callModel(
   question: string,
   history: Turn[],
   candidates: GroundingSource[],
+  repair = false,
 ): Promise<unknown> {
   const baseUrl = env.GROQ_BASE_URL ?? "https://api.groq.com/openai/v1";
   if (!env.GROQ_API_KEY) throw new ApiError("assistant_unavailable", 503, MSG_NOT_CONFIGURED);
-  const userContent = `السؤال: ${question}\n\nالمصادر المتاحة:\n${candidateBlock(candidates)}`;
+  const asked = repair
+    ? `السؤال: ${question}\n\nالمصادر المتاحة:\n${candidateBlock(candidates)}\n\n` +
+      "محاولة تانية: في المصادر دي مصدر يخص السؤال. اختر أقرب مصدرين واذكر ما فيهما، واستشهد بمعرّفهما في cites. " +
+      "لا تجعل insufficient=true إلا إذا كانت المصادر لا تخص السؤال إطلاقًا."
+    : `السؤال: ${question}\n\nالمصادر المتاحة:\n${candidateBlock(candidates)}`;
+  const userContent = asked;
   const messages = [
     { role: "system", content: SYSTEM_PROMPT },
     ...history.flatMap((t) => [
@@ -274,7 +284,9 @@ async function callModel(
           "content-type": "application/json",
           authorization: `Bearer ${env.GROQ_API_KEY}`,
         },
-        body: JSON.stringify({ model, temperature: 0.2, max_tokens: 700, messages }),
+        // Four hundred is an answer and a list of citations; seven hundred was paying for prose the
+        // schema does not allow anyway, and it is what pushed a single user past the token budget.
+        body: JSON.stringify({ model, temperature: 0.2, max_tokens: 400, messages }),
         signal: controller.signal,
       });
     } finally {
@@ -288,8 +300,8 @@ async function callModel(
   // account turns every failure into a second guaranteed failure, which is what happened when
   // llama-3.3-70b-versatile answered model_not_found for this key.
   const models = [env.ASSISTANT_MODEL ?? "qwen/qwen3.8-27b"];
-  if (env.ASSISTANT_MODEL_FALLBACK && env.ASSISTANT_MODEL_FALLBACK !== models[0]) {
-    models.push(env.ASSISTANT_MODEL_FALLBACK);
+  for (const fallback of [env.ASSISTANT_MODEL_FALLBACK, "llama-3.1-8b-instant"]) {
+    if (fallback && !models.includes(fallback)) models.push(fallback);
   }
   let lastFailure = "";
   for (const model of models) {
@@ -387,8 +399,18 @@ export async function answerQuestion(env: any, question: string, history: Turn[]
     return decline("no_source", 0);
   }
 
-  const raw = await callModel(env, question, history, candidates);
-  const outcome = await verifyGroundedAnswer(env, raw, { candidates: candidates.map((c) => c.id) });
+  const shortlist = candidates.slice(0, MAX_PROMPT_SOURCES);
+  const ids = shortlist.map((c) => c.id);
+  let raw = await callModel(env, question, history, shortlist);
+  let outcome = await verifyGroundedAnswer(env, raw, { candidates: ids });
+  // Retrieval found something and the model refused it. Asking once more, told plainly that these
+  // sources are on the subject, turns most of those into a grounded answer; a question the corpus
+  // truly does not cover still comes back refused, which is the only case worth refusing.
+  if ((!outcome.ok || !outcome.sources.length) && shortlist.length > 0) {
+    console.log(JSON.stringify({ event: "assistant_repair", reason: outcome.ok ? "no_sources" : outcome.reason }));
+    raw = await callModel(env, question, history, shortlist, true);
+    outcome = await verifyGroundedAnswer(env, raw, { candidates: ids });
+  }
   if (!outcome.ok) {
     console.warn(
       JSON.stringify({ event: "assistant_answer_refused", reason: outcome.reason, detail: outcome.detail ?? null }),

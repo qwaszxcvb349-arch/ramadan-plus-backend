@@ -21,18 +21,22 @@ afterEach(() => {
   fetchMock.assertNoPendingInterceptors();
 });
 
-function stubModel(reply: unknown, onRequest?: (body: string) => void) {
-  fetchMock
-    .get("https://api.groq.com")
-    .intercept({
-      path: "/openai/v1/chat/completions",
-      method: "POST",
-      body: (b: string) => {
-        onRequest?.(String(b));
-        return true;
-      },
-    })
-    .reply(200, { choices: [{ message: { content: typeof reply === "string" ? reply : JSON.stringify(reply) } }] });
+function stubModel(reply: unknown, onRequest?: (body: string) => void, times = 1) {
+  // One interceptor per expected call, because this mock insists every one it was given is used.
+  // A refused answer now costs a second call: the repair attempt.
+  for (let i = 0; i < times; i += 1) {
+    fetchMock
+      .get("https://api.groq.com")
+      .intercept({
+        path: "/openai/v1/chat/completions",
+        method: "POST",
+        body: (b: string) => {
+          onRequest?.(String(b));
+          return true;
+        },
+      })
+      .reply(200, { choices: [{ message: { content: typeof reply === "string" ? reply : JSON.stringify(reply) } }] });
+  }
 }
 
 describe("assistant", () => {
@@ -71,7 +75,7 @@ describe("assistant", () => {
       answer: "قال النبي ﷺ: «من قرأ سورة الإخلاص يوم الجمعة بنى الله له قصرا في الجنة» رواه البخاري.",
       cites: ["q:2:183"],
       insufficient: false,
-    });
+    }, undefined, 2);
     const user = await newUser("أ");
     const res = await api("/assistant/ask", { token: user.token, body: { question: "ما فضل الصيام في رمضان؟" } });
     expect(res.status).toBe(200);
@@ -88,7 +92,7 @@ describe("assistant", () => {
       answer: "لم أجد في المصادر المرفقة وقتًا محددًا لصلاة الفجر في القاهرة. والمسألة تحتاج سؤال عالم.",
       cites: ["q:2:183"],
       insufficient: false,
-    });
+    }, undefined, 2);
     const user = await newUser("أ");
     const res = await api("/assistant/ask", { token: user.token, body: { question: "ما وقت صلاة الفجر في القاهرة؟" } });
     expect(res.status).toBe(200);
