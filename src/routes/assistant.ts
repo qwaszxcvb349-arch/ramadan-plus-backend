@@ -505,7 +505,9 @@ export function shortlistOf(candidates: GroundingSource[], limit = MAX_PROMPT_SO
   const picked = candidates.slice(0, limit);
   if (picked.some((source) => source.type === "quran")) return picked;
   const verse = candidates.find((source) => source.type === "quran");
-  if (verse && picked.length) picked[picked.length - 1] = verse;
+  // First, not last: the model reads the list in order, and a verse placed after six fiqh passages
+  // is a verse it does not use. This is the slot the evidence gets.
+  if (verse) return [verse, ...picked.slice(0, Math.max(0, limit - 1))];
   return picked;
 }
 

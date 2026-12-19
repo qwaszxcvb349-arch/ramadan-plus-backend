@@ -118,7 +118,7 @@ describe("shortlistOf", () => {
   it("reserves the last slot for a verse the ranking pushed out", () => {
     const list = [src("f:1", "fiqh"), src("f:2", "fiqh"), src("f:3", "fiqh"), src("q:2:187", "quran")];
     const picked = shortlistOf(list, 3).map((s: any) => s.id);
-    expect(picked).toEqual(["f:1", "f:2", "q:2:187"]);
+    expect(picked).toEqual(["q:2:187", "f:1", "f:2"]);
   });
 
   it("does nothing when no verse was retrieved", () => {
