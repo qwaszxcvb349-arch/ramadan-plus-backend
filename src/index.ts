@@ -16,6 +16,7 @@ import giftRoutes from "./routes/gifts";
 import pointRoutes from "./routes/points";
 import groupRoutes, { fireDueGroupReminders } from "./routes/groups";
 import worshipRoutes from "./routes/worship";
+import radioRoutes from "./routes/radio";
 import notificationRoutes from "./routes/notifications";
 import assistantRoutes, { askOnce, workersAiModels } from "./routes/assistant";
 import referenceRoutes from "./routes/references";
@@ -94,7 +95,12 @@ async function corsAndContinue(c: any, next: any) {
     h.set("access-control-max-age", "86400");
   };
   // A preflight carries no token and no body: answer it here, with its own response.
-  if (c.req.method === "OPTIONS") {
+  //
+  // Except for the radio relay, which is public on purpose and answers its own preflight with
+  // `access-control-allow-origin: *`. This middleware only permits the app's own origins, so left
+  // to it a player loading the stream from anywhere else would get a preflight with no permission
+  // in it and stop before the first byte.
+  if (c.req.method === "OPTIONS" && !c.req.path.startsWith("/v1/radio/")) {
     const headers = new Headers();
     corsHeaders(headers);
     return new Response(null, { status: 204, headers });
@@ -179,6 +185,9 @@ app.route("/v1", giftRoutes);
 app.route("/v1", pointRoutes);
 app.route("/v1", groupRoutes);
 app.route("/v1", worshipRoutes);
+// Public on purpose: a radio stream is not an account's data, and the player needs it before any
+// session exists.
+app.route("/v1", radioRoutes);
 app.route("/v1", notificationRoutes);
 app.route("/v1", assistantRoutes);
 app.route("/v1", referenceRoutes);

@@ -1161,6 +1161,26 @@ the call as a whole 10 - so a person gets an answer or a clear failure well insi
 seconds a screen can wait, instead of watching "بفكر…" forever. A provider that returns a body the
 worker cannot read is treated as one more retryable failure, not as a crash with an empty response.
 
+### The radio stream
+
+`GET /v1/radio/cairo` relays the Qur'an radio station through the worker. Public, no token: a
+player needs it before any session exists, and a stream is not an account's data.
+
+The reason it exists: the station answers `https` with a `302` to a **plain-http** host
+(`http://n02.radiojar.com/...`), and a WebView refuses to load that inside an https page - mixed
+content - so the player never starts. The worker follows the redirect on the server and returns the
+bytes over https, so the page never sees the http hop.
+
+- `Content-Type: audio/mpeg`, `Cache-Control: no-store`, `Access-Control-Allow-Origin: *`.
+- A `Range` header is passed to the station, and a `206` with `Content-Range`/`Accept-Ranges` comes
+  back as a `206`. The station currently advertises no ranges; nothing is invented when it does not.
+- The body is streamed, never buffered: it is a live stream with no end.
+- `HEAD` is answered by the worker (`200` + headers), because the station rejects `HEAD` with a 404.
+- `OPTIONS` returns the CORS headers a player's preflight asks for, including `range`.
+- Upstream down or not `2xx` → `502 {"error":{"code":"radio_unavailable", …}}`, not an empty player.
+- It is not a general proxy: the upstream is a constant, there is no url parameter, and a caller
+  cannot make it fetch anything else.
+
 ### The deed catalogue
 
 `GET /v1/deeds/catalog` → the 45 live deeds, in order, read-only:
