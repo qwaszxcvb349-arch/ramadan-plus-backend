@@ -26,7 +26,6 @@ const HEADERS = {
   "access-control-allow-methods": "GET,HEAD,OPTIONS",
   "access-control-allow-headers": "range,content-type",
   "access-control-expose-headers": "content-length,content-range,accept-ranges",
-  "accept-ranges": "bytes",
 } as const;
 
 const radio = new Hono<App>();
@@ -62,8 +61,8 @@ radio.on(["GET", "HEAD"], "/radio/cairo", async (c) => {
   }
 
   // Everything the player needs to know about ranges comes from the upstream, passed through
-  // untouched: the station currently sends none, and claiming bytes it will not serve would break
-  // seeking worse than having no ranges at all.
+  // untouched - including the absence of `accept-ranges`. Measured: the station serves no ranges
+  // at all, so advertising them would send a player into a seek it cannot complete.
   const responseHeaders = new Headers(HEADERS);
   for (const name of ["content-type", "content-range", "accept-ranges", "content-length"]) {
     const value = upstream.headers.get(name);

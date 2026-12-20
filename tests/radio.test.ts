@@ -35,6 +35,8 @@ describe("radio relay", () => {
     expect(res.headers.get("content-type")).toBe("audio/mpeg");
     expect(res.headers.get("access-control-allow-origin")).toBe("*");
     expect(res.headers.get("cache-control")).toBe("no-store");
+    // The station serves no ranges, so the relay must not claim it does.
+    expect(res.headers.get("accept-ranges")).toBeNull();
     expect(await res.text()).toBe("audio-bytes");
   });
 
