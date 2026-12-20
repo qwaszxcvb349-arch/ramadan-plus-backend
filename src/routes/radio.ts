@@ -35,8 +35,10 @@ radio.options("/radio/cairo", (c) => new Response(null, { status: 204, headers: 
 radio.on(["GET", "HEAD"], "/radio/cairo", async (c) => {
   if (c.req.method === "HEAD") {
     // Answered here rather than upstream: the station rejects HEAD, and a HEAD is a question about
-    // the resource, not a request for it.
-    return new Response(null, { status: 200, headers: HEADERS });
+    // the resource, not a request for it. `none` is explicit because the edge adds `bytes` to a
+    // bodyless response on its own, and a player that believes it will try to seek a stream that
+    // cannot be seeked.
+    return new Response(null, { status: 200, headers: { ...HEADERS, "accept-ranges": "none" } });
   }
 
   const range = c.req.header("range");
