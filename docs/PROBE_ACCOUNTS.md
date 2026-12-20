@@ -55,3 +55,16 @@ messages, no friends and no points: each asked between one and twelve questions,
 measurement was for. Left in place rather than deleted, for the same reason the 2026-12-19 audit
 accounts were: they are sessions that produced evidence, not junk, and the counts above are what
 they produced.
+
+## 2026-12-20 — the deed-details test account
+
+Created for a client measurement, at main's request: one anonymous account with a display name that
+says what it is (`حساب تجريبي (تفاصيل العمل)`), a completed deed, three point events (45 points,
+level 1) and one day of history, so a screen that shows deed details can be measured against real
+rows instead of fixtures.
+
+- `user_id` `01MA8CKV0NZKPZ3C2KH3PC72WN`, `device_id` `test-details-1797725481825`.
+- Not the owner's account, no real data, no messages, no friends.
+- Its session was handed to the client agent on purpose. `DELETE /v1/accounts/me` with that session
+  removes the account and everything on it, and that is the cleanup to run when the measurement is
+  done.
